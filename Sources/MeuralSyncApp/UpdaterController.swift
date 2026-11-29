@@ -101,10 +101,10 @@ final class UpdaterController {
 /// so background update checks light up the menu bar update pill without stealing focus.
 private final class SparkleDelegateBridge: NSObject, @unchecked Sendable, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
     private let lock = NSLock()
-    private var _onUpdateAvailable: (@Sendable (String) -> Void)?
-    private var _onUpdateCleared: (@Sendable () -> Void)?
+    private nonisolated(unsafe) var _onUpdateAvailable: (@Sendable (String) -> Void)?
+    private nonisolated(unsafe) var _onUpdateCleared: (@Sendable () -> Void)?
 
-    func setCallbacks(
+    nonisolated func setCallbacks(
         onUpdateAvailable: @escaping @Sendable (String) -> Void,
         onUpdateCleared: @escaping @Sendable () -> Void
     ) {
@@ -114,12 +114,12 @@ private final class SparkleDelegateBridge: NSObject, @unchecked Sendable, SPUUpd
         }
     }
 
-    private func notifyAvailable(_ version: String) {
+    private nonisolated func notifyAvailable(_ version: String) {
         let cb = lock.withLock { _onUpdateAvailable }
         cb?(version)
     }
 
-    private func notifyCleared() {
+    private nonisolated func notifyCleared() {
         let cb = lock.withLock { _onUpdateCleared }
         cb?()
     }
