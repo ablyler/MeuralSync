@@ -552,7 +552,9 @@ final class AppState {
                 let client = self.makeMeuralClient(for: instance)
                 let count = try await client.pushGalleryToDevices(
                     galleryID: pending.galleryID,
-                    targetDeviceID: instance.deviceId
+                    targetDeviceID: instance.deviceId,
+                    destinationAlbumName: instance.destinationAlbumName,
+                    trackedGalleryIDs: self.trackedGalleryIDs(for: instance)
                 )
                 guard count > 0 else {
                     throw MeuralAPIError.httpError(

@@ -1582,4 +1582,60 @@ struct CoreIntegrationTests {
         #expect(resA == 1)
         #expect(resB == 1)
     }
+
+    @Test("pushGalleryToDevices auto-frees old MeuralSync galleries when Canvas reports out of space")
+    func canvasOutOfSpaceAutoRecovery() async throws {
+        let store = InMemoryCredentialStore()
+        try store.setCredentials(MeuralCredentials(email: "u@example.com", password: "pw"), for: "inst-oos")
+
+        var sendAttempts = 0
+        var removedFromDevice: [Int] = []
+        var switchedTo: [Int] = []
+
+        let transport = MockTransport { request in
+            let url = request.url?.absoluteString ?? ""
+            let method = request.httpMethod ?? "GET"
+            if url.contains("cognito-idp") {
+                return (Data(#"{"AuthenticationResult":{"AccessToken":"tok"}}"#.utf8), 200)
+            }
+            if method == "GET" && url.contains("/user/devices") {
+                return (Data(#"{"data":[{"id":38086,"alias":"miro-283","galleryIds":[100,200]}]}"#.utf8), 200)
+            }
+            if method == "GET" && url.contains("/devices/38086/galleries") {
+                return (Data(#"{"data":[{"id":100,"name":"A2A2 Meural - 2026-11-28 - abc1234"},{"id":200,"name":"Meural Sampler"}]}"#.utf8), 200)
+            }
+            if method == "POST" && url.contains("/devices/38086/galleries/642299") {
+                sendAttempts += 1
+                if sendAttempts == 1 {
+                    return (Data(#"{"errors": "Your Canvas is out of space"}"#.utf8), 400)
+                }
+                return (Data(#"{}"#.utf8), 200)
+            }
+            if method == "DELETE" && url.contains("/devices/38086/galleries/") {
+                if let idStr = url.components(separatedBy: "/galleries/").last, let id = Int(idStr) {
+                    removedFromDevice.append(id)
+                }
+                return (Data(#"{}"#.utf8), 200)
+            }
+            if method == "POST" && url.contains("/devices/38086/control/") {
+                switchedTo.append(642299)
+                return (Data(#"{}"#.utf8), 200)
+            }
+            return (Data(#"{"data":[]}"#.utf8), 200)
+        }
+
+        let client = MeuralClient(instanceName: "inst-oos", credentialStore: store, transport: transport, sleepHandler: { _ in })
+        let updated = try await client.pushGalleryToDevices(
+            galleryID: 642299,
+            targetDeviceID: 38086,
+            destinationAlbumName: "A2A2 Meural - :date:",
+            trackedGalleryIDs: []
+        )
+
+        #expect(updated == 1)
+        #expect(sendAttempts == 2)
+        // Only the old MeuralSync gallery (100) was removed — Meural Sampler (200) was preserved!
+        #expect(removedFromDevice == [100])
+        #expect(switchedTo == [642299])
+    }
 }

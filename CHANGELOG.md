@@ -2,6 +2,11 @@
 
 All notable changes to **MeuralSync** are documented in this file.
 
+## v1.0.27
+
+- Automatically recovers from `"Your Canvas is out of space"` errors during sync, menu bar **Retry**, and **Send to Frame** by removing older MeuralSync-owned galleries from the Canvas (preserving user-created galleries) and retrying the push.
+- Added a **Remove from Frame** button in **Meural Galleries** (toolbar & sidebar context menu) so you can free space on a Canvas without deleting the album from your Meural account.
+
 ## v1.0.26
 
 - Redesigned **Instance Settings** with a pinned header (name, enabled toggle, next-sync summary, and clickable validation strip) plus three focused sub-tabs: **Frame & Gallery**, **Photos**, and **Schedule**.

@@ -409,6 +409,18 @@ struct GalleriesView: View {
                     : "Select a Target Meural Frame for this instance in Settings to enable Send to Frame"
             )
 
+            if hasTargetDevice && deviceGalleryIDs.contains(gallery.id) {
+                Button {
+                    Task { await removeGalleryFromDevice(instance: instance, gallery: gallery) }
+                } label: {
+                    Label("Remove from Frame", systemImage: "tv.slash")
+                        .lineLimit(1)
+                }
+                .fixedSize()
+                .disabled(mutationsDisabled)
+                .help("Remove this album from the Meural frame to free up space (keeps the album on your account)")
+            }
+
             Button(role: .destructive) {
                 galleryPendingDelete = PendingGalleryDelete(instance: instance, gallery: gallery)
             } label: {
@@ -528,6 +540,12 @@ struct GalleriesView: View {
                                 Task { await sendGalleryToDevice(instance: instance, gallery: gallery) }
                             }
                             .disabled(mutationsDisabled || instance.deviceId == nil)
+                            if instance.deviceId != nil && deviceGalleryIDs.contains(gallery.id) {
+                                Button("Remove from Frame") {
+                                    Task { await removeGalleryFromDevice(instance: instance, gallery: gallery) }
+                                }
+                                .disabled(mutationsDisabled)
+                            }
                             Divider()
                             Button("Delete Album…", role: .destructive) {
                                 galleryPendingDelete = PendingGalleryDelete(instance: instance, gallery: gallery)
@@ -775,7 +793,9 @@ struct GalleriesView: View {
             let client = appState.makeMeuralClient(for: instance)
             let count = try await client.pushGalleryToDevices(
                 galleryID: gallery.id,
-                targetDeviceID: instance.deviceId
+                targetDeviceID: instance.deviceId,
+                destinationAlbumName: instance.destinationAlbumName,
+                trackedGalleryIDs: appState.trackedGalleryIDs(for: instance)
             )
             if count == 0 {
                 errorMessage = "No Meural frames found on '\(instance.name)'."
@@ -795,6 +815,29 @@ struct GalleriesView: View {
                 errorMessage: error.localizedDescription,
                 for: instance
             )
+        }
+    }
+
+    private func removeGalleryFromDevice(instance: InstanceConfig, gallery: MeuralGallery) async {
+        guard !mutationsDisabled, let deviceID = instance.deviceId else { return }
+        appState.isMutatingGalleries = true
+        errorMessage = nil
+        statusMessage = nil
+        defer { appState.isMutatingGalleries = false }
+
+        do {
+            let client = appState.makeMeuralClient(for: instance)
+            try await client.removeGalleryFromDevice(deviceID: deviceID, galleryID: gallery.id)
+            deviceGalleryIDs.remove(gallery.id)
+            activeGalleryIDs.remove(gallery.id)
+            if !showAllAccountAlbums && selectedGalleryID == gallery.id {
+                selectedGalleryID = displayedGalleries.first?.id
+            }
+            statusMessage = "Removed '\(gallery.name)' from frame to free space."
+            appState.appendLog("Removed gallery '\(gallery.name)' (id: \(gallery.id)) from frame #\(deviceID).")
+        } catch {
+            errorMessage = "Failed to remove '\(gallery.name)' from frame: \(error.localizedDescription)"
+            appState.appendLog("Failed removing gallery '\(gallery.name)' from frame #\(deviceID): \(error.localizedDescription)")
         }
     }
 

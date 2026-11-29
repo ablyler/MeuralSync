@@ -639,6 +639,36 @@ public actor SyncEngine {
                             throw CancellationError()
                         } catch let err as URLError where err.code == .cancelled {
                             throw CancellationError()
+                        } catch let err as MeuralAPIError where err.isCanvasOutOfSpace {
+                            log("Canvas '\(deviceLabel)' is out of space; removing old MeuralSync galleries from frame and retrying...")
+                            let trackedGalleries = stateStore.trackedGalleryIDs(for: stateKey)
+                            let freed = (try? await client.freeSpaceOnDevice(
+                                deviceID: device.id,
+                                keepingGalleryID: gallery.id,
+                                destinationAlbumName: instance.destinationAlbumName,
+                                trackedGalleryIDs: trackedGalleries
+                            )) ?? []
+                            if !freed.isEmpty {
+                                try await Task.sleep(nanoseconds: 3 * 1_000_000_000)
+                                do {
+                                    try await client.sendGalleryToDevice(deviceID: device.id, galleryID: gallery.id)
+                                    try await Task.sleep(nanoseconds: 10 * 1_000_000_000)
+                                } catch is CancellationError {
+                                    throw CancellationError()
+                                } catch let retryErr as URLError where retryErr.code == .cancelled {
+                                    throw CancellationError()
+                                } catch {
+                                    sendFailed = true
+                                    let detail = "\(deviceLabel): \(error.localizedDescription)"
+                                    pushFailures.append(detail)
+                                    log("Warning: failed sending gallery \(gallery.id) to \(deviceLabel) even after freeing space: \(error.localizedDescription)")
+                                }
+                            } else {
+                                sendFailed = true
+                                let detail = "\(deviceLabel): \(err.localizedDescription)"
+                                pushFailures.append(detail)
+                                log("Warning: \(deviceLabel) is out of space and no old MeuralSync galleries were found on the frame. Remove an album from the frame in Meural Galleries to free space.")
+                            }
                         } catch {
                             sendFailed = true
                             let detail = "\(deviceLabel): \(error.localizedDescription)"

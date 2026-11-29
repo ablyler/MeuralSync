@@ -51,6 +51,14 @@ public enum MeuralAPIError: Error, LocalizedError, Sendable {
         }
         return false
     }
+
+    /// True when the Meural Canvas rejects a gallery push because its onboard flash storage is full.
+    public var isCanvasOutOfSpace: Bool {
+        if case .httpError(let code, _, _, let body) = self {
+            return (code == 400 || code == 0) && body.localizedCaseInsensitiveContains("out of space")
+        }
+        return false
+    }
 }
 
 public struct MeuralDevice: Codable, Sendable, Equatable, Identifiable {
@@ -582,6 +590,59 @@ public actor MeuralClient {
         }
     }
 
+    /// Removes `galleryID` from `deviceID`'s onboard storage without deleting the gallery from the Meural account.
+    public func removeGalleryFromDevice(deviceID: Int, galleryID: Int) async throws {
+        do {
+            _ = try await performAuthenticated(policy: standardRetry) {
+                try self.makeRequest(path: "/devices/\(deviceID)/galleries/\(galleryID)", method: "DELETE")
+            }
+        } catch let err as MeuralAPIError where err.statusCode == 404 {
+            // Already removed from device.
+        }
+    }
+
+    /// Removes old MeuralSync-owned galleries from `deviceID` to free onboard Canvas storage.
+    /// Never removes `keepingGalleryID` or user-created galleries that don't match `trackedGalleryIDs` or `destinationAlbumName`.
+    @discardableResult
+    public func freeSpaceOnDevice(
+        deviceID: Int,
+        keepingGalleryID: Int,
+        destinationAlbumName: String?,
+        trackedGalleryIDs: Set<Int>
+    ) async throws -> [Int] {
+        let onDevice = try await getDeviceGalleries(deviceID: deviceID)
+        let templateRegex = destinationAlbumName.flatMap { Self.galleryTemplateRegex(for: $0) }
+
+        let candidates = onDevice.filter { gallery in
+            guard gallery.id != keepingGalleryID else { return false }
+            if trackedGalleryIDs.contains(gallery.id) {
+                return true
+            }
+            if let regex = templateRegex {
+                let range = NSRange(gallery.name.startIndex..<gallery.name.endIndex, in: gallery.name)
+                return regex.firstMatch(in: gallery.name, range: range) != nil
+            }
+            return false
+        }
+
+        var removedIDs: [Int] = []
+        for old in candidates {
+            try Task.checkCancellation()
+            log("Removing old MeuralSync gallery '\(old.name)' (id: \(old.id)) from device \(deviceID) to free Canvas space")
+            do {
+                try await removeGalleryFromDevice(deviceID: deviceID, galleryID: old.id)
+                removedIDs.append(old.id)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let err as URLError where err.code == .cancelled {
+                throw CancellationError()
+            } catch {
+                log("Warning: failed removing gallery \(old.id) from device \(deviceID): \(error.localizedDescription)")
+            }
+        }
+        return removedIDs
+    }
+
     public func switchDeviceToGallery(deviceID: Int, galleryID: Int) async throws {
         let body = try JSONSerialization.data(withJSONObject: [
             "parameter1": galleryID,
@@ -606,7 +667,12 @@ public actor MeuralClient {
     /// Attempts every matched device even if one fails, then throws a combined error if any device failed.
     /// Returns the number of devices updated.
     @discardableResult
-    public func pushGalleryToDevices(galleryID: Int, targetDeviceID: Int? = nil) async throws -> Int {
+    public func pushGalleryToDevices(
+        galleryID: Int,
+        targetDeviceID: Int? = nil,
+        destinationAlbumName: String? = nil,
+        trackedGalleryIDs: Set<Int> = []
+    ) async throws -> Int {
         let allDevices = try await getDevices()
         let devices: [MeuralDevice]
         if let targetDeviceID {
@@ -638,6 +704,31 @@ public actor MeuralClient {
                     throw CancellationError()
                 } catch let err as URLError where err.code == .cancelled {
                     throw CancellationError()
+                } catch let err as MeuralAPIError where err.isCanvasOutOfSpace {
+                    log("Canvas '\(label)' is out of space; removing old MeuralSync galleries from frame and retrying...")
+                    let freed = (try? await freeSpaceOnDevice(
+                        deviceID: device.id,
+                        keepingGalleryID: galleryID,
+                        destinationAlbumName: destinationAlbumName,
+                        trackedGalleryIDs: trackedGalleryIDs
+                    )) ?? []
+                    if !freed.isEmpty {
+                        try await sleepHandler(3)
+                        do {
+                            try await sendGalleryToDevice(deviceID: device.id, galleryID: galleryID)
+                            try await sleepHandler(5)
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch let retryErr as URLError where retryErr.code == .cancelled {
+                            throw CancellationError()
+                        } catch {
+                            sendFailed = true
+                            failures.append("\(label): \(error.localizedDescription)")
+                        }
+                    } else {
+                        sendFailed = true
+                        failures.append("\(label): \(err.localizedDescription)")
+                    }
                 } catch {
                     sendFailed = true
                     failures.append("\(label): \(error.localizedDescription)")
