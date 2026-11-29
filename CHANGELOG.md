@@ -2,6 +2,10 @@
 
 All notable changes to **MeuralSync** are documented in this file.
 
+## v1.0.30
+
+- Removed the requirement to pick a Meural frame before syncing — instances with **Target Meural Frame** set to **None (Gallery Only)** now sync directly to your Meural gallery without blocking, and a target frame is only required when pushing/showing a gallery on a frame.
+
 ## v1.0.29
 
 - Upgraded **Sync Logs** with colorized severity icons, soft row tints & leading accent bars for errors/warnings/successes (adaptive in both macOS Light & Dark Mode), and color-coded per-instance capsules.

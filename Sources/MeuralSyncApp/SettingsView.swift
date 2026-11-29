@@ -464,7 +464,7 @@ private struct InstanceEditorView: View {
                     LabeledContent("Target Meural Frame") {
                         HStack(spacing: 6) {
                             Picker("Target Meural Frame", selection: $instance.deviceId) {
-                                Text("None (Select a Frame)").tag(Int?.none)
+                                Text("None (Gallery Only)").tag(Int?.none)
                                 ForEach(availableDevices) { device in
                                     Text(deviceDisplayLabel(device)).tag(Optional(device.id))
                                 }
@@ -497,11 +497,11 @@ private struct InstanceEditorView: View {
                     } else if instance.deviceId == nil && !isLoadingDevices {
                         Text(
                             availableDevices.isEmpty
-                                ? "Click refresh to load your Meural frames and choose a target frame."
-                                : "Select a Meural frame to enable pushing and Send to Frame."
+                                ? "No frame selected — sync will update your Meural gallery only. Click refresh to pick a frame to display it automatically."
+                                : "No frame selected — sync will update your Meural gallery only. Pick a frame to display it automatically."
                         )
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.secondary)
                     }
                 }
 

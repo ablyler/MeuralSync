@@ -1481,7 +1481,19 @@ struct CoreIntegrationTests {
         )
         let issues = incomplete.validationIssues(hasCredentials: false)
         let issueIDs = Set(issues.map(\.id))
-        #expect(issueIDs == Set(["credentials", "device", "orientation", "target_gallery", "source_album"]))
+        #expect(issueIDs == Set(["credentials", "orientation", "target_gallery", "source_album"]))
+
+        // Gallery-only sync without a selected frame is valid as long as orientation is set explicitly.
+        let galleryOnly = InstanceConfig(
+            name: "Gallery Only",
+            sendToDevices: true,
+            deviceId: nil,
+            frameOrientation: .landscape,
+            gallerySyncMode: .createAndDelete,
+            photoSelectionMode: .people,
+            destinationAlbumName: "Farm Meural - :date:"
+        )
+        #expect(galleryOnly.validationIssues(hasCredentials: true).isEmpty)
 
         let valid = InstanceConfig(
             name: "Ready",

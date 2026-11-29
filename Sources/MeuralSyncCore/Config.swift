@@ -628,15 +628,6 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
         }
 
         let hasLinkedDevice = sendToDevices && deviceId != nil
-        if sendToDevices && deviceId == nil {
-            issues.append(
-                InstanceValidationIssue(
-                    id: "device",
-                    shortLabel: "Pick a frame",
-                    detail: "Select a Target Meural Frame or disable Push & Switch Devices After Sync."
-                )
-            )
-        }
 
         if !hasLinkedDevice && frameOrientation == .auto {
             issues.append(

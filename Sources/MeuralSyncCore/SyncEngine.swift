@@ -608,22 +608,17 @@ public actor SyncEngine {
             }
         }
 
-        // Push to devices if enabled
+        // Push to device only when enabled AND a specific target frame is selected
         var devicePushIncomplete = false
-        if instance.sendToDevices {
-            onProgress(SyncProgress(instanceName: instance.name, phase: "Sending gallery to Meural frames..."))
+        if instance.sendToDevices, let targetDeviceID = instance.deviceId {
+            onProgress(SyncProgress(instanceName: instance.name, phase: "Sending gallery to Meural frame..."))
             var pushFailures: [String] = []
             do {
                 let allDevices = try await client.getDevices()
-                let devices = instance.deviceId.map { id in allDevices.filter { $0.id == id } } ?? allDevices
+                let devices = allDevices.filter { $0.id == targetDeviceID }
                 if devices.isEmpty {
-                    if let targetID = instance.deviceId {
-                        pushFailures.append("Selected Meural frame (id: \(targetID)) not found on account")
-                        log("Warning: selected Meural frame (id: \(targetID)) not found on account to push gallery \(gallery.id).")
-                    } else {
-                        pushFailures.append("No Meural frames found on account")
-                        log("Warning: no Meural frames found on account to push gallery \(gallery.id).")
-                    }
+                    pushFailures.append("Selected Meural frame (id: \(targetDeviceID)) not found on account")
+                    log("Warning: selected Meural frame (id: \(targetDeviceID)) not found on account to push gallery \(gallery.id).")
                 }
                 for device in devices {
                     try Task.checkCancellation()
@@ -714,6 +709,9 @@ public actor SyncEngine {
                 )
             }
         } else {
+            if instance.sendToDevices {
+                log("No target Meural frame selected; skipping push to frame (gallery synced).")
+            }
             stateStore.setPendingDevicePush(nil, for: stateKey)
         }
 
