@@ -1638,4 +1638,77 @@ struct CoreIntegrationTests {
         #expect(removedFromDevice == [100])
         #expect(switchedTo == [642299])
     }
+
+    @Test("LogClassifier categorizes severity, extracts instance tags, and FileLogStore persists NDJSON")
+    func logClassifierAndFileLogStore() async throws {
+        let known = ["A2A2 Meural", "Nana + Pap Meural"]
+
+        let warnEntry = LogClassifier.classify(
+            "[A2A2 Meural] Warning: failed sending gallery 642299 to miro-283: out of space",
+            knownInstances: known
+        )
+        #expect(warnEntry.level == .warning)
+        #expect(warnEntry.instanceName == "A2A2 Meural")
+        #expect(!warnEntry.message.hasPrefix("Warning:"))
+
+        let errEntry = LogClassifier.classify(
+            "[A2A2 Meural] Sync failed: Target Meural gallery #642299 was not found.",
+            knownInstances: known
+        )
+        #expect(errEntry.level == .error)
+        #expect(errEntry.instanceName == "A2A2 Meural")
+
+        let retryWarn = LogClassifier.classify(
+            "[A2A2 Meural] Upload failed (1/3): HTTP 502",
+            knownInstances: known
+        )
+        #expect(retryWarn.level == .warning)
+
+        let okEntry = LogClassifier.classify(
+            "[Nana + Pap Meural] Synced 100 photo(s) successfully.",
+            knownInstances: known
+        )
+        #expect(okEntry.level == .success)
+        #expect(okEntry.instanceName == "Nana + Pap Meural")
+
+        let startEntry = LogClassifier.classify(
+            "[A2A2 Meural] Starting scheduled sync (Daily).",
+            knownInstances: known
+        )
+        #expect(startEntry.level == .info)
+        #expect(startEntry.isRunStart == true)
+
+        let benignInfo = LogClassifier.classify(
+            "Completed check with 0 errors.",
+            knownInstances: known
+        )
+        #expect(benignInfo.level == .info)
+        #expect(benignInfo.instanceName == nil)
+
+        // FileLogStore NDJSON persistence, malformed-line tolerance, compaction, and clear
+        let logURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("meural-logs-\(UUID().uuidString).ndjson")
+        defer { try? FileManager.default.removeItem(at: logURL) }
+
+        let store = FileLogStore(fileURL: logURL, maxEntries: 3, compactionInterval: 2)
+        await store.append(startEntry)
+        await store.append(warnEntry)
+        await store.append(errEntry)
+        await store.append(okEntry)
+
+        // Inject a malformed line to ensure loader skips it safely
+        if let handle = try? FileHandle(forWritingTo: logURL) {
+            try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data("{not valid json\n".utf8))
+            try? handle.close()
+        }
+
+        let loaded = await store.load(limit: 10)
+        #expect(loaded.count == 3)
+        #expect(loaded.map(\.id) == [warnEntry.id, errEntry.id, okEntry.id])
+
+        await store.clear()
+        let afterClear = await store.load(limit: 10)
+        #expect(afterClear.isEmpty)
+    }
 }

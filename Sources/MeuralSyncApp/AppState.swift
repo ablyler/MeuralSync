@@ -6,20 +6,14 @@ import Photos
 import ServiceManagement
 import SwiftUI
 
-public struct LogEntry: Identifiable, Sendable {
-    public let id = UUID()
-    public let timestamp: Date
-    public let message: String
-
-    public init(timestamp: Date = Date(), message: String) {
-        self.timestamp = timestamp
-        self.message = message
-    }
-}
-
 @MainActor
 @Observable
 final class AppState {
+    private enum LogPersistenceOp: Sendable {
+        case append(LogEntry)
+        case clear
+    }
+
     var config: AppConfig
     var syncingInstanceIDs: Set<UUID> = []
     var instanceProgress: [UUID: SyncProgress] = [:]
@@ -45,6 +39,8 @@ final class AppState {
     private let photoLibrary = PhotoKitLibrary()
     private let credentialStore = KeychainCredentialStore()
     private let syncStateStore = FileSyncStateStore()
+    private let logStore: any LogPersisting = FileLogStore()
+    private var logWriteContinuation: AsyncStream<LogPersistenceOp>.Continuation?
     private var syncTasks: [UUID: Task<Void, Never>] = [:]
     private var wakeDelayTask: Task<Void, Never>?
     private var scheduleTimer: Timer?
@@ -236,6 +232,7 @@ final class AppState {
         refreshPermissions()
         refreshLaunchAtLogin()
         startSchedulerTimer()
+        startLogPersistence()
 
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
@@ -615,6 +612,7 @@ final class AppState {
 
         let snapshot = instance
         let library = photoLibrary
+        let runID = UUID()
 
         enum SyncEvent: Sendable {
             case progress(SyncProgress)
@@ -631,7 +629,7 @@ final class AppState {
                         self.instanceProgress[instanceID] = progress
                     }
                 case .log(let message):
-                    self.appendLog(message)
+                    self.appendLog(message, instance: snapshot.name, runID: runID)
                 }
             }
         }
@@ -714,15 +712,61 @@ final class AppState {
         }
     }
 
-    func appendLog(_ message: String) {
-        logs.append(LogEntry(message: message))
-        if logs.count > 1000 {
-            logs.removeFirst(logs.count - 1000)
+    func appendLog(
+        _ raw: String,
+        level: LogLevel? = nil,
+        instance: String? = nil,
+        runID: UUID? = nil
+    ) {
+        let entry = LogClassifier.classify(
+            raw,
+            knownInstances: config.instances.map(\.name),
+            explicitLevel: level,
+            explicitInstance: instance,
+            runID: runID
+        )
+        logs.append(entry)
+        if logs.count > 2000 {
+            logs.removeFirst(logs.count - 2000)
         }
+        logWriteContinuation?.yield(.append(entry))
     }
 
     func clearLogs() {
         logs.removeAll()
+        logWriteContinuation?.yield(.clear)
+    }
+
+    private func startLogPersistence() {
+        let store = logStore
+        let (stream, continuation) = AsyncStream<LogPersistenceOp>.makeStream()
+        logWriteContinuation = continuation
+
+        Task.detached(priority: .utility) {
+            for await op in stream {
+                switch op {
+                case .append(let entry):
+                    await store.append(entry)
+                case .clear:
+                    await store.clear()
+                }
+            }
+        }
+
+        let version = updater.appVersionString
+        Task { @MainActor [weak self] in
+            let persisted = await store.load(limit: 2000)
+            guard let self else { return }
+            if !persisted.isEmpty {
+                let existingIDs = Set(self.logs.map(\.id))
+                let toPrepend = persisted.filter { !existingIDs.contains($0.id) }
+                self.logs.insert(contentsOf: toPrepend, at: 0)
+                if self.logs.count > 2000 {
+                    self.logs.removeFirst(self.logs.count - 2000)
+                }
+            }
+            self.appendLog("MeuralSync \(version) launched", level: .info, instance: nil)
+        }
     }
 
     /// Seeds `lastScheduledRunDate` when the user enables or edits an instance's schedule so

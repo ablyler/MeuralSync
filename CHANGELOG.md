@@ -2,6 +2,12 @@
 
 All notable changes to **MeuralSync** are documented in this file.
 
+## v1.0.29
+
+- Upgraded **Sync Logs** with colorized severity icons, soft row tints & leading accent bars for errors/warnings/successes (adaptive in both macOS Light & Dark Mode), and color-coded per-instance capsules.
+- Added a native window toolbar with live search, **All / Warnings & Errors / Errors** severity filter, **Instance** dropdown, **Export ▾** menu (Copy Selected/Visible/All & Export `.log`), and **Clear** confirmation.
+- Persisted up to 2,000 log entries across restarts (`logs.ndjson`), grouped into **Today / Yesterday / Date** sections, with per-row context menus (**Show Only Instance**, **Show This Sync Run**) and smart **Follow** auto-pause with a **↓ N new** resume pill.
+
 ## v1.0.28
 
 - Changed the per-instance sync button in the menu bar to a Play (`▶`) button, and replaced it with a compact split **Retry ▾** button (with **Run Full Sync** and **Dismiss Failed Push** in the menu) whenever a frame push fails, keeping every card a clean 2 lines.
