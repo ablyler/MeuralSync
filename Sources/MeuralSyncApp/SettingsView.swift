@@ -181,16 +181,41 @@ private struct InstancesSettingsTab: View {
     }
 }
 
+private enum InstanceEditorTab: String, CaseIterable, Identifiable {
+    case frame
+    case photos
+    case schedule
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .frame: return "Frame & Gallery"
+        case .photos: return "Photos"
+        case .schedule: return "Schedule"
+        }
+    }
+
+    static func tab(for issueID: String) -> InstanceEditorTab {
+        switch issueID {
+        case "source_album":
+            return .photos
+        default:
+            return .frame
+        }
+    }
+}
+
 private struct InstanceEditorView: View {
     @Binding var instance: InstanceConfig
     @Bindable var appState: AppState
 
+    @State private var selectedTab: InstanceEditorTab = .frame
+    @State private var showingAccountSheet = false
+    @State private var showValidationDetails = false
+    @State private var showFineTuning = false
+
     @State private var email = ""
-    @State private var password = ""
-    @State private var includePeopleText = ""
-    @State private var excludePeopleText = ""
-    @State private var testStatus: (message: String, isError: Bool, isSuccess: Bool)?
-    @State private var isTesting = false
     @State private var availableDevices: [MeuralDevice] = []
     @State private var isLoadingDevices = false
     @State private var devicesLoadError: String?
@@ -231,39 +256,210 @@ private struct InstanceEditorView: View {
 
     var body: some View {
         let issues = appState.validationIssues(for: instance)
-        Form {
-            if !issues.isEmpty {
-                Section {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label(
-                            issues.count == 1
-                                ? "1 item needed before this instance can sync"
-                                : "\(issues.count) items needed before this instance can sync",
-                            systemImage: "exclamationmark.triangle.fill"
-                        )
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.orange)
+        let issueTabs = Set(issues.map { InstanceEditorTab.tab(for: $0.id) })
 
-                        ForEach(issues) { issue in
-                            Text("• \(issue.detail)")
-                                .font(.caption)
+        VStack(spacing: 0) {
+            pinnedHeader(issues: issues, issueTabs: issueTabs)
+            Divider()
+
+            switch selectedTab {
+            case .frame:
+                frameAndGalleryTab
+            case .photos:
+                photosTab
+            case .schedule:
+                scheduleTab
+            }
+        }
+        .sheet(isPresented: $showingAccountSheet) {
+            AccountCredentialsSheet(
+                instance: instance,
+                appState: appState,
+                email: $email,
+                onCredentialsUpdated: {
+                    if instance.sendToDevices {
+                        loadDevices()
+                    }
+                    if instance.gallerySyncMode == .updateExisting {
+                        loadGalleries()
+                    }
+                }
+            )
+        }
+        .onAppear(perform: syncLocalFields)
+        .onChange(of: instance.id) { _, _ in syncLocalFields() }
+        .onChange(of: instance) { _, _ in
+            appState.saveConfig()
+        }
+    }
+
+    // MARK: - Pinned Header
+
+    @ViewBuilder
+    private func pinnedHeader(issues: [InstanceValidationIssue], issueTabs: Set<InstanceEditorTab>) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    TextField("Instance Name", text: $instance.name)
+                        .font(.title3.weight(.semibold))
+                        .textFieldStyle(.plain)
+                    Text(headerSubtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                Toggle("Enabled", isOn: $instance.enabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+
+            if !issues.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            showValidationDetails.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Text(
+                                issues.count == 1
+                                    ? "1 item needed before this instance can sync"
+                                    : "\(issues.count) items needed before this instance can sync"
+                            )
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            Spacer()
+                            Image(systemName: showValidationDetails ? "chevron.up" : "chevron.down")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if showValidationDetails {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(issues) { issue in
+                                Button {
+                                    let targetTab = InstanceEditorTab.tab(for: issue.id)
+                                    selectedTab = targetTab
+                                    if issue.id == "credentials" {
+                                        showingAccountSheet = true
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text("• \(issue.detail)")
+                                            .font(.caption)
+                                            .foregroundStyle(.primary)
+                                            .multilineTextAlignment(.leading)
+                                        Spacer()
+                                        Text("Go →")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.orange)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.orange.opacity(0.28), lineWidth: 1)
+                )
+            }
+
+            Picker("Section", selection: $selectedTab) {
+                ForEach(InstanceEditorTab.allCases) { tab in
+                    Text(issueTabs.contains(tab) ? "\(tab.title) ⚠" : tab.title)
+                        .tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.background.opacity(0.6))
+    }
+
+    private var headerSubtitle: String {
+        var parts: [String] = []
+        if let next = appState.nextScheduledSyncDate(for: instance) {
+            parts.append("Next sync: \(next.formatted(date: .abbreviated, time: .shortened))")
+        } else {
+            parts.append("Schedule off")
+        }
+        if hasSelectedDevice, let devID = instance.deviceId {
+            if let dev = availableDevices.first(where: { $0.id == devID }),
+               let alias = dev.alias, !alias.isEmpty
+            {
+                parts.append(alias)
+            } else {
+                parts.append("Frame #\(devID)")
+            }
+        } else if instance.frameOrientation != .auto {
+            parts.append(instance.frameOrientation == .landscape ? "Landscape" : "Portrait")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: - Tab 1: Frame & Gallery
+
+    private var frameAndGalleryTab: some View {
+        Form {
+            Section("Meural Account") {
+                if hasSavedCredentials {
+                    LabeledContent("Account") {
+                        HStack(spacing: 8) {
+                            Text(email.isEmpty ? "Saved in Keychain" : email)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Label("Saved", systemImage: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.green.opacity(0.14), in: Capsule())
+                                .fixedSize()
+                            Button("Edit…") {
+                                showingAccountSheet = true
+                            }
+                            .controlSize(.small)
                         }
                     }
-                    .padding(.vertical, 2)
+                } else {
+                    LabeledContent("Account") {
+                        Button("Set Up Account…") {
+                            showingAccountSheet = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    Text("Save your Meural email and password in Keychain to load frames and galleries.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
                 }
             }
 
-            Section("General") {
-                TextField("Instance Name", text: $instance.name)
-                    .multilineTextAlignment(.trailing)
-                Toggle("Enabled", isOn: $instance.enabled)
-                Toggle("Push & Switch Devices After Sync", isOn: $instance.sendToDevices)
+            Section("Frame") {
+                Toggle("Show on Frame After Sync", isOn: $instance.sendToDevices)
                     .onChange(of: instance.sendToDevices) { _, enabled in
                         if enabled && availableDevices.isEmpty && hasSavedCredentials {
                             loadDevices()
                         }
                     }
+
                 if instance.sendToDevices {
                     LabeledContent("Target Meural Frame") {
                         HStack(spacing: 6) {
@@ -279,6 +475,7 @@ private struct InstanceEditorView: View {
                                 }
                             }
                             .labelsHidden()
+
                             if isLoadingDevices {
                                 ProgressView().controlSize(.small)
                             } else {
@@ -307,6 +504,7 @@ private struct InstanceEditorView: View {
                         .foregroundStyle(.orange)
                     }
                 }
+
                 Picker("Frame Orientation", selection: $instance.frameOrientation) {
                     if hasSelectedDevice {
                         ForEach(FrameOrientation.allCases) { mode in
@@ -325,11 +523,9 @@ private struct InstanceEditorView: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
-                Picker("Caption Date Format", selection: $instance.captionDateFormat) {
-                    ForEach(CaptionDateFormat.allCases) { fmt in
-                        Text(fmt.displayName).tag(fmt)
-                    }
-                }
+            }
+
+            Section("Gallery") {
                 Picker("Gallery Mode", selection: $instance.gallerySyncMode) {
                     ForEach(GallerySyncMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
@@ -365,6 +561,7 @@ private struct InstanceEditorView: View {
                                 }
                             }
                             .labelsHidden()
+
                             if isLoadingGalleries {
                                 ProgressView().controlSize(.small)
                             } else {
@@ -394,84 +591,15 @@ private struct InstanceEditorView: View {
                     }
                 }
             }
+        }
+        .formStyle(.grouped)
+    }
 
-            Section("Meural Account (Keychain)") {
-                TextField("Email", text: $email)
-                    .multilineTextAlignment(.trailing)
-                LabeledContent("Password") {
-                    HStack(spacing: 8) {
-                        SecureField(
-                            "",
-                            text: $password,
-                            prompt: Text(hasSavedCredentials ? "Enter new password to replace" : "Enter password")
-                        )
-                        .labelsHidden()
-                        .multilineTextAlignment(.trailing)
+    // MARK: - Tab 2: Photos
 
-                        if hasSavedCredentials && password.isEmpty {
-                            Label("Saved", systemImage: "checkmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.green)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Color.green.opacity(0.14), in: Capsule())
-                                .fixedSize()
-                                .help("Password is stored securely in macOS Keychain")
-                        }
-                    }
-                }
-                HStack {
-                    Button("Save Credentials") {
-                        do {
-                            try appState.saveCredentials(for: instance, email: email, password: password)
-                            password = ""
-                            testStatus = ("Saved to macOS Keychain.", false, true)
-                            if instance.sendToDevices {
-                                loadDevices()
-                            }
-                            if instance.gallerySyncMode == .updateExisting {
-                                loadGalleries()
-                            }
-                        } catch {
-                            testStatus = (error.localizedDescription, true, false)
-                        }
-                    }
-                    .disabled(email.isEmpty || password.isEmpty)
-
-                    Button("Test Connection") {
-                        isTesting = true
-                        testStatus = nil
-                        Task {
-                            let res = await appState.testConnection(for: instance)
-                            switch res {
-                            case .success(let count):
-                                testStatus = ("Connected! Found \(count) device(s).", false, true)
-                                if instance.sendToDevices {
-                                    loadDevices()
-                                }
-                                if instance.gallerySyncMode == .updateExisting {
-                                    loadGalleries()
-                                }
-                            case .failure(let err):
-                                testStatus = ("Failed: \(err.localizedDescription)", true, false)
-                            }
-                            isTesting = false
-                        }
-                    }
-                    .disabled(isTesting || !hasSavedCredentials)
-
-                    if isTesting {
-                        ProgressView().controlSize(.small)
-                    }
-                }
-                if let status = testStatus {
-                    Text(status.message)
-                        .font(.caption)
-                        .foregroundStyle(status.isError ? Color.red : (status.isSuccess ? Color.green : Color.secondary))
-                }
-            }
-
-            Section("Photo Selection") {
+    private var photosTab: some View {
+        Form {
+            Section("Photo Source") {
                 Picker("Selection Mode", selection: $instance.photoSelectionMode) {
                     ForEach(PhotoSelectionMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
@@ -487,57 +615,49 @@ private struct InstanceEditorView: View {
                     }
                 }
 
-                LabeledContent("Min Curation Score") {
-                    HStack(spacing: 8) {
-                        Slider(
-                            value: Binding(
-                                get: { instance.photoScoreCurationMin ?? 0.5 },
-                                set: { instance.photoScoreCurationMin = $0 }
-                            ),
-                            in: 0...1,
-                            step: 0.05
-                        )
-                        .frame(maxWidth: 180)
-                        Text(String(format: "%.2f", instance.photoScoreCurationMin ?? 0.5))
-                            .monospacedDigit()
-                            .frame(width: 38, alignment: .trailing)
-                    }
-                }
-
                 if instance.photoSelectionMode == .people {
-                    LabeledContent("Include People") {
-                        HStack(spacing: 6) {
-                            TextField("", text: $includePeopleText, prompt: Text("Comma-separated"))
-                                .labelsHidden()
-                                .multilineTextAlignment(.trailing)
-                            if !appState.availablePeople.isEmpty {
-                                Menu("Add") {
-                                    ForEach(appState.availablePeople, id: \.self) { person in
-                                        Button(person) {
-                                            appendPerson(person, to: &includePeopleText)
-                                        }
-                                    }
-                                }
-                                .fixedSize()
+                    PeopleChipsEditor(
+                        title: "Include People",
+                        emptyPlaceholder: "Any person",
+                        tint: .accentColor,
+                        selectedPeople: Binding(
+                            get: { instance.people.include },
+                            set: { newList in
+                                instance.people.include = newList
+                                let included = Set(newList.map { $0.lowercased() })
+                                instance.people.exclude.removeAll { included.contains($0.lowercased()) }
                             }
-                        }
-                    }
+                        ),
+                        availablePeople: appState.availablePeople
+                    )
 
-                    LabeledContent("Exclude People") {
-                        HStack(spacing: 6) {
-                            TextField("", text: $excludePeopleText, prompt: Text("Comma-separated"))
-                                .labelsHidden()
-                                .multilineTextAlignment(.trailing)
-                            if !appState.availablePeople.isEmpty {
-                                Menu("Add") {
-                                    ForEach(appState.availablePeople, id: \.self) { person in
-                                        Button(person) {
-                                            appendPerson(person, to: &excludePeopleText)
-                                        }
-                                    }
-                                }
-                                .fixedSize()
+                    PeopleChipsEditor(
+                        title: "Exclude People",
+                        emptyPlaceholder: "None",
+                        tint: .orange,
+                        selectedPeople: Binding(
+                            get: { instance.people.exclude },
+                            set: { newList in
+                                instance.people.exclude = newList
+                                let excluded = Set(newList.map { $0.lowercased() })
+                                instance.people.include.removeAll { excluded.contains($0.lowercased()) }
                             }
+                        ),
+                        availablePeople: appState.availablePeople
+                    )
+
+                    if appState.availablePeople.isEmpty && !appState.hasFullDiskAccess {
+                        HStack(spacing: 8) {
+                            Image(systemName: "person.2.slash")
+                                .foregroundStyle(.orange)
+                            Text("Grant Full Disk Access to pick from your Apple Photos People list.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Open Settings") {
+                                appState.openFullDiskAccessSettings()
+                            }
+                            .controlSize(.small)
                         }
                     }
                 } else {
@@ -592,38 +712,87 @@ private struct InstanceEditorView: View {
                 }
             }
 
-            Section("On This Day") {
-                LabeledContent("On This Day Percent") {
-                    HStack(spacing: 6) {
-                        Text("\(instance.onThisDayPercent ?? 0)%")
-                            .monospacedDigit()
-                        Stepper(
-                            "",
-                            value: Binding(
-                                get: { instance.onThisDayPercent ?? 0 },
-                                set: {
-                                    instance.onThisDayPercent = $0
-                                    instance.onThisDayCount = nil
-                                }
-                            ),
-                            in: 0...100,
-                            step: 5
-                        )
-                        .labelsHidden()
+            Section("Captions & Fine-Tuning") {
+                Picker("Caption Date Format", selection: $instance.captionDateFormat) {
+                    ForEach(CaptionDateFormat.allCases) { fmt in
+                        Text(fmt.displayName).tag(fmt)
                     }
                 }
 
-                LabeledContent("Window") {
-                    HStack(spacing: 6) {
-                        Text("±\(instance.onThisDayWindowDays) day(s)")
-                            .monospacedDigit()
-                        Stepper("", value: $instance.onThisDayWindowDays, in: 0...14)
+                DisclosureGroup(isExpanded: $showFineTuning) {
+                    LabeledContent("Min Curation Score") {
+                        HStack(spacing: 8) {
+                            Slider(
+                                value: Binding(
+                                    get: { instance.photoScoreCurationMin ?? 0.5 },
+                                    set: { instance.photoScoreCurationMin = $0 }
+                                ),
+                                in: 0...1,
+                                step: 0.05
+                            )
+                            .frame(maxWidth: 170)
+                            Text(String(format: "%.2f", instance.photoScoreCurationMin ?? 0.5))
+                                .monospacedDigit()
+                                .frame(width: 38, alignment: .trailing)
+                        }
+                    }
+
+                    LabeledContent("On This Day Percent") {
+                        HStack(spacing: 6) {
+                            Text("\(instance.onThisDayPercent ?? 0)%")
+                                .monospacedDigit()
+                            Stepper(
+                                "",
+                                value: Binding(
+                                    get: { instance.onThisDayPercent ?? 0 },
+                                    set: {
+                                        instance.onThisDayPercent = $0
+                                        instance.onThisDayCount = nil
+                                    }
+                                ),
+                                in: 0...100,
+                                step: 5
+                            )
                             .labelsHidden()
+                        }
+                    }
+
+                    LabeledContent("On This Day Window") {
+                        HStack(spacing: 6) {
+                            Text("±\(instance.onThisDayWindowDays) day(s)")
+                                .monospacedDigit()
+                            Stepper("", value: $instance.onThisDayWindowDays, in: 0...14)
+                                .labelsHidden()
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text("Fine-Tuning")
+                        Spacer()
+                        Text(fineTuningSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
+        }
+        .formStyle(.grouped)
+    }
 
-            Section("Schedule") {
+    private var fineTuningSummary: String {
+        let score = String(format: "%.2f", instance.photoScoreCurationMin ?? 0.5)
+        let otd = instance.onThisDayPercent ?? 0
+        if otd > 0 {
+            return "Score ≥ \(score) · On This Day \(otd)% ±\(instance.onThisDayWindowDays)d"
+        }
+        return "Score ≥ \(score) · On This Day off"
+    }
+
+    // MARK: - Tab 3: Schedule
+
+    private var scheduleTab: some View {
+        Form {
+            Section("Sync Schedule") {
                 Toggle(
                     "Enable Scheduled Sync",
                     isOn: Binding(
@@ -767,22 +936,20 @@ private struct InstanceEditorView: View {
                             displayedComponents: .hourAndMinute
                         )
 
-                        if schedule.frequency == .weekly {
-                            LabeledContent("Days") {
-                                WeekdayPicker(
-                                    selectedWeekdays: Binding(
-                                        get: { Set(schedule.weekdays) },
-                                        set: { newSet in
-                                            var s = instance.schedule ?? ScheduleConfig()
-                                            let sorted = Array(newSet).sorted()
-                                            s.weekdays = sorted.isEmpty ? [Calendar.current.component(.weekday, from: Date())] : sorted
-                                            instance.schedule = s
-                                            appState.seedScheduleAfterEdit(for: instance)
-                                            appState.saveConfig()
-                                        }
-                                    )
+                        LabeledContent("Days") {
+                            WeekdayPicker(
+                                selectedWeekdays: Binding(
+                                    get: { Set(schedule.weekdays) },
+                                    set: { newSet in
+                                        var s = instance.schedule ?? ScheduleConfig()
+                                        let sorted = Array(newSet).sorted()
+                                        s.weekdays = sorted.isEmpty ? [Calendar.current.component(.weekday, from: Date())] : sorted
+                                        instance.schedule = s
+                                        appState.seedScheduleAfterEdit(for: instance)
+                                        appState.saveConfig()
+                                    }
                                 )
-                            }
+                            )
                         }
                     }
 
@@ -796,33 +963,17 @@ private struct InstanceEditorView: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear(perform: syncLocalFields)
-        .onChange(of: instance.id) { _, _ in syncLocalFields() }
-        .onChange(of: includePeopleText) { _, newValue in
-            instance.people.include = splitCSV(newValue)
-            appState.saveConfig()
-        }
-        .onChange(of: excludePeopleText) { _, newValue in
-            instance.people.exclude = splitCSV(newValue)
-            appState.saveConfig()
-        }
-        .onChange(of: instance) { _, _ in
-            appState.saveConfig()
-        }
     }
+
+    // MARK: - Helpers
 
     private func syncLocalFields() {
         email = appState.loadEmail(for: instance)
-        password = ""
-        includePeopleText = instance.people.include.joined(separator: ", ")
-        excludePeopleText = instance.people.exclude.joined(separator: ", ")
-        testStatus = hasSavedCredentials
-            ? ("Credentials stored in Keychain.", false, false)
-            : nil
         availableDevices = []
         devicesLoadError = nil
         availableGalleries = []
         galleriesLoadError = nil
+        showValidationDetails = false
         if instance.sendToDevices && hasSavedCredentials {
             loadDevices()
         }
@@ -913,19 +1064,316 @@ private struct InstanceEditorView: View {
         }
         return "\(name) (#\(device.id))"
     }
+}
 
-    private func appendPerson(_ person: String, to field: inout String) {
-        var existing = splitCSV(field)
-        if !existing.contains(person) {
-            existing.append(person)
-            field = existing.joined(separator: ", ")
+// MARK: - Account Credentials Sheet
+
+private struct AccountCredentialsSheet: View {
+    let instance: InstanceConfig
+    @Bindable var appState: AppState
+    @Binding var email: String
+    let onCredentialsUpdated: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var isTesting = false
+    @State private var testStatus: (message: String, isError: Bool, isSuccess: Bool)?
+
+    private var hasSavedCredentials: Bool {
+        appState.hasCredentials(for: instance)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Meural Account — \(instance.name)")
+                    .font(.headline)
+                Spacer()
+                Button("Done") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+            .padding(16)
+
+            Divider()
+
+            Form {
+                Section("Keychain Credentials") {
+                    TextField("Email", text: $email)
+                        .multilineTextAlignment(.trailing)
+
+                    LabeledContent("Password") {
+                        HStack(spacing: 8) {
+                            SecureField(
+                                "",
+                                text: $password,
+                                prompt: Text(hasSavedCredentials ? "Enter new password to replace" : "Enter password")
+                            )
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
+
+                            if hasSavedCredentials && password.isEmpty {
+                                Label("Saved", systemImage: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.green.opacity(0.14), in: Capsule())
+                                    .fixedSize()
+                            }
+                        }
+                    }
+
+                    HStack {
+                        Button("Save Credentials") {
+                            do {
+                                try appState.saveCredentials(for: instance, email: email, password: password)
+                                password = ""
+                                testStatus = ("Saved to macOS Keychain.", false, true)
+                                onCredentialsUpdated()
+                            } catch {
+                                testStatus = (error.localizedDescription, true, false)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(email.isEmpty || password.isEmpty)
+
+                        Button("Test Connection") {
+                            isTesting = true
+                            testStatus = nil
+                            Task {
+                                let res = await appState.testConnection(for: instance)
+                                switch res {
+                                case .success(let count):
+                                    testStatus = ("Connected! Found \(count) device(s).", false, true)
+                                    onCredentialsUpdated()
+                                case .failure(let err):
+                                    testStatus = ("Failed: \(err.localizedDescription)", true, false)
+                                }
+                                isTesting = false
+                            }
+                        }
+                        .disabled(isTesting || !hasSavedCredentials)
+
+                        if isTesting {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+
+                    if let status = testStatus {
+                        Text(status.message)
+                            .font(.caption)
+                            .foregroundStyle(status.isError ? Color.red : (status.isSuccess ? Color.green : Color.secondary))
+                    }
+                }
+            }
+            .formStyle(.grouped)
+        }
+        .frame(width: 440, height: 270)
+    }
+}
+
+// MARK: - People Chips Editor
+
+private struct PeopleChipsEditor: View {
+    let title: String
+    let emptyPlaceholder: String
+    let tint: Color
+    @Binding var selectedPeople: [String]
+    let availablePeople: [String]
+
+    @State private var showingAddPopover = false
+    @State private var searchText = ""
+
+    private var knownLowercased: Set<String> {
+        Set(availablePeople.map { $0.lowercased() })
+    }
+
+    private var filteredSuggestions: [String] {
+        let selectedLower = Set(selectedPeople.map { $0.lowercased() })
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return availablePeople.filter { person in
+            guard !selectedLower.contains(person.lowercased()) else { return false }
+            if query.isEmpty { return true }
+            return person.localizedCaseInsensitiveContains(query)
         }
     }
 
-    private func splitCSV(_ text: String) -> [String] {
-        text.split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                Spacer()
+                if selectedPeople.isEmpty {
+                    Text(emptyPlaceholder)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Button {
+                    searchText = ""
+                    showingAddPopover = true
+                } label: {
+                    Label("Add", systemImage: "plus")
+                        .font(.caption)
+                }
+                .controlSize(.small)
+                .popover(isPresented: $showingAddPopover, arrowEdge: .bottom) {
+                    addPersonPopover
+                }
+            }
+
+            if !selectedPeople.isEmpty {
+                ChipFlowLayout(spacing: 6) {
+                    ForEach(selectedPeople, id: \.self) { person in
+                        let isUnknown = !availablePeople.isEmpty && !knownLowercased.contains(person.lowercased())
+                        let chipColor: Color = isUnknown ? .orange : tint
+                        HStack(spacing: 4) {
+                            if isUnknown {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.caption2)
+                            }
+                            Text(person)
+                                .font(.caption)
+                                .lineLimit(1)
+                            Button {
+                                selectedPeople.removeAll { $0 == person }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Remove \(person)")
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .foregroundStyle(chipColor)
+                        .background(chipColor.opacity(0.14), in: Capsule())
+                        .overlay(Capsule().strokeBorder(chipColor.opacity(0.3), lineWidth: 1))
+                        .help(isUnknown ? "'\(person)' was not found in your Apple Photos People list" : person)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var addPersonPopover: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Search or type a name…", text: $searchText)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    addCustomIfNeeded()
+                }
+
+            let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !filteredSuggestions.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(filteredSuggestions, id: \.self) { person in
+                            Button {
+                                addPerson(person)
+                            } label: {
+                                HStack {
+                                    Text(person)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 180)
+            } else if trimmed.isEmpty {
+                Text(
+                    availablePeople.isEmpty
+                        ? "Type a person's full name and press Return."
+                        : "All people from Photos are already added."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 4)
+            }
+
+            if !trimmed.isEmpty && !selectedPeople.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                Divider()
+                Button {
+                    addPerson(trimmed)
+                } label: {
+                    Label("Add \"\(trimmed)\"", systemImage: "plus.circle")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .frame(width: 240)
+    }
+
+    private func addCustomIfNeeded() {
+        if let exact = filteredSuggestions.first(where: { $0.caseInsensitiveCompare(searchText.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame }) {
+            addPerson(exact)
+        } else if filteredSuggestions.count == 1 {
+            addPerson(filteredSuggestions[0])
+        } else {
+            let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                addPerson(trimmed)
+            }
+        }
+    }
+
+    private func addPerson(_ person: String) {
+        let trimmed = person.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if !selectedPeople.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            selectedPeople.append(trimmed)
+        }
+        searchText = ""
+    }
+}
+
+private struct ChipFlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: min(maxWidth, x), height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }
 

@@ -2,6 +2,12 @@
 
 All notable changes to **MeuralSync** are documented in this file.
 
+## v1.0.26
+
+- Redesigned **Instance Settings** with a pinned header (name, enabled toggle, next-sync summary, and clickable validation strip) plus three focused sub-tabs: **Frame & Gallery**, **Photos**, and **Schedule**.
+- Collapsed saved **Meural Account** credentials into a single status row with an **Edit…** sheet, and tucked **Min Curation Score** and **On This Day** into a collapsible **Fine-Tuning** row with live summary values.
+- Replaced comma-separated **Include / Exclude People** text fields with removable **People chips**, a searchable **+ Add** popover, conflict prevention between Include and Exclude, warning styling for unrecognized names, and an inline Full Disk Access hint when needed.
+
 ## v1.0.25
 
 - Unified **Daily** and **Once a Day (Retry Until Synced)** into a single **Daily** schedule frequency with a 3-way **Timing** control (**Anytime** | **At Time** | **Window**), inline **Allowed Hours** range with an automatic `next day` badge for overnight windows, and automatic smart retries (`5 min → 15 min → hourly`) until a sync succeeds or the window closes.
