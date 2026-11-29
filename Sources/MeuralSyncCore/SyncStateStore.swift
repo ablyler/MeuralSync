@@ -16,6 +16,26 @@ public struct PendingDevicePush: Codable, Sendable, Equatable {
     }
 }
 
+/// Persisted per-instance sync history used by the menu bar and independent per-instance scheduler.
+public struct InstanceSyncRecord: Codable, Sendable, Equatable {
+    public var lastSyncDate: Date?
+    public var lastScheduledRunDate: Date?
+    public var lastSyncedPhotoCount: Int?
+    public var lastError: String?
+
+    public init(
+        lastSyncDate: Date? = nil,
+        lastScheduledRunDate: Date? = nil,
+        lastSyncedPhotoCount: Int? = nil,
+        lastError: String? = nil
+    ) {
+        self.lastSyncDate = lastSyncDate
+        self.lastScheduledRunDate = lastScheduledRunDate
+        self.lastSyncedPhotoCount = lastSyncedPhotoCount
+        self.lastError = lastError
+    }
+}
+
 /// Persists Meural gallery and item IDs created by MeuralSync so cleanup never deletes
 /// user-owned galleries or items that MeuralSync did not create.
 public protocol SyncStateStoring: Sendable {
@@ -29,13 +49,26 @@ public protocol SyncStateStoring: Sendable {
 
     func pendingDevicePush(for instanceKey: String) -> PendingDevicePush?
     func setPendingDevicePush(_ push: PendingDevicePush?, for instanceKey: String)
+
+    func syncRecord(for instanceKey: String) -> InstanceSyncRecord
+    func setSyncRecord(_ record: InstanceSyncRecord, for instanceKey: String)
+
     func clearInstanceState(for instanceKey: String)
+}
+
+public extension SyncStateStoring {
+    func syncRecord(for instanceKey: String) -> InstanceSyncRecord {
+        InstanceSyncRecord()
+    }
+
+    func setSyncRecord(_ record: InstanceSyncRecord, for instanceKey: String) {}
 }
 
 private struct PersistedSyncState: Codable {
     var galleryIDsByInstance: [String: [Int]] = [:]
     var itemIDsByInstance: [String: [Int]] = [:]
     var pendingDevicePushByInstance: [String: PendingDevicePush] = [:]
+    var syncRecordByInstance: [String: InstanceSyncRecord] = [:]
 
     init() {}
 
@@ -44,6 +77,7 @@ private struct PersistedSyncState: Codable {
         self.galleryIDsByInstance = try container.decodeIfPresent([String: [Int]].self, forKey: .galleryIDsByInstance) ?? [:]
         self.itemIDsByInstance = try container.decodeIfPresent([String: [Int]].self, forKey: .itemIDsByInstance) ?? [:]
         self.pendingDevicePushByInstance = try container.decodeIfPresent([String: PendingDevicePush].self, forKey: .pendingDevicePushByInstance) ?? [:]
+        self.syncRecordByInstance = try container.decodeIfPresent([String: InstanceSyncRecord].self, forKey: .syncRecordByInstance) ?? [:]
     }
 }
 
@@ -140,12 +174,28 @@ public final class FileSyncStateStore: SyncStateStoring, @unchecked Sendable {
         }
     }
 
+    public func syncRecord(for instanceKey: String) -> InstanceSyncRecord {
+        lock.withLock {
+            state.syncRecordByInstance[instanceKey] ?? InstanceSyncRecord()
+        }
+    }
+
+    public func setSyncRecord(_ record: InstanceSyncRecord, for instanceKey: String) {
+        lock.withLock {
+            if state.syncRecordByInstance[instanceKey] != record {
+                state.syncRecordByInstance[instanceKey] = record
+                persistLocked()
+            }
+        }
+    }
+
     public func clearInstanceState(for instanceKey: String) {
         lock.withLock {
             let removedG = state.galleryIDsByInstance.removeValue(forKey: instanceKey) != nil
             let removedI = state.itemIDsByInstance.removeValue(forKey: instanceKey) != nil
             let removedP = state.pendingDevicePushByInstance.removeValue(forKey: instanceKey) != nil
-            if removedG || removedI || removedP {
+            let removedR = state.syncRecordByInstance.removeValue(forKey: instanceKey) != nil
+            if removedG || removedI || removedP || removedR {
                 persistLocked()
             }
         }
@@ -172,6 +222,7 @@ public final class InMemorySyncStateStore: SyncStateStoring, @unchecked Sendable
     private var galleryIDs: [String: Set<Int>] = [:]
     private var itemIDs: [String: Set<Int>] = [:]
     private var pendingPushes: [String: PendingDevicePush] = [:]
+    private var syncRecords: [String: InstanceSyncRecord] = [:]
 
     public init() {}
 
@@ -207,11 +258,20 @@ public final class InMemorySyncStateStore: SyncStateStoring, @unchecked Sendable
         lock.withLock { pendingPushes[instanceKey] = push }
     }
 
+    public func syncRecord(for instanceKey: String) -> InstanceSyncRecord {
+        lock.withLock { syncRecords[instanceKey] ?? InstanceSyncRecord() }
+    }
+
+    public func setSyncRecord(_ record: InstanceSyncRecord, for instanceKey: String) {
+        lock.withLock { syncRecords[instanceKey] = record }
+    }
+
     public func clearInstanceState(for instanceKey: String) {
         lock.withLock {
             galleryIDs.removeValue(forKey: instanceKey)
             itemIDs.removeValue(forKey: instanceKey)
             pendingPushes.removeValue(forKey: instanceKey)
+            syncRecords.removeValue(forKey: instanceKey)
         }
     }
 }

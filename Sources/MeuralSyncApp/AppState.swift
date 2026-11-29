@@ -21,9 +21,9 @@ public struct LogEntry: Identifiable, Sendable {
 @Observable
 final class AppState {
     var config: AppConfig
-    var isSyncing = false
+    var syncingInstanceIDs: Set<UUID> = []
+    var instanceProgress: [UUID: SyncProgress] = [:]
     var isMutatingGalleries = false
-    var currentProgress: SyncProgress?
     var lastSyncDate: Date?
     var lastError: String?
     var logs: [LogEntry] = []
@@ -34,8 +34,10 @@ final class AppState {
     var launchAtLoginEnabled = false
     var availablePeople: [String] = []
     var availableAlbums: [PhotoAlbumInfo] = []
+    var selectedSettingsInstanceID: UUID?
     private(set) var credentialsVersion = 0
     private(set) var pendingPushVersion = 0
+    private(set) var syncStateVersion = 0
     var retryingPushInstanceIDs: Set<String> = []
     let updater = UpdaterController()
 
@@ -43,23 +45,67 @@ final class AppState {
     private let photoLibrary = PhotoKitLibrary()
     private let credentialStore = KeychainCredentialStore()
     private let syncStateStore = FileSyncStateStore()
-    private var syncTask: Task<Void, Never>?
+    private var syncTasks: [UUID: Task<Void, Never>] = [:]
     private var wakeDelayTask: Task<Void, Never>?
     private var scheduleTimer: Timer?
     private var wakeObserver: NSObjectProtocol?
     private var activeObserver: NSObjectProtocol?
-    private var lastScheduledFailureDate: Date?
-    private var consecutiveScheduledFailures = 0
+    private var instanceLastScheduledFailureDate: [UUID: Date] = [:]
+    private var instanceConsecutiveScheduledFailures: [UUID: Int] = [:]
 
     private static let lastScheduledRunKey = "MeuralSync.lastScheduledRunDate"
     private static let lastSyncDateKey = "MeuralSync.lastSyncDate"
     private static let hadPhotoAccessKey = "MeuralSync.hadPhotoAccess"
     private var hasAttemptedSilentPhotoReverify = false
 
-    private var lastScheduledRunDate: Date? {
-        didSet {
-            UserDefaults.standard.set(lastScheduledRunDate, forKey: Self.lastScheduledRunKey)
+    var isSyncing: Bool {
+        !syncingInstanceIDs.isEmpty
+    }
+
+    func isSyncing(_ instance: InstanceConfig) -> Bool {
+        syncingInstanceIDs.contains(instance.id)
+    }
+
+    func progress(for instance: InstanceConfig) -> SyncProgress? {
+        instanceProgress[instance.id]
+    }
+
+    func syncRecord(for instance: InstanceConfig) -> InstanceSyncRecord {
+        _ = syncStateVersion
+        return syncStateStore.syncRecord(for: instance.storageKey)
+    }
+
+    func validationIssues(for instance: InstanceConfig) -> [InstanceValidationIssue] {
+        _ = credentialsVersion
+        return instance.validationIssues(hasCredentials: hasCredentials(for: instance))
+    }
+
+    func canSync(_ instance: InstanceConfig) -> Bool {
+        instance.enabled
+            && isPhotoAccessGranted
+            && validationIssues(for: instance).isEmpty
+            && !isSyncing(instance)
+            && !isMutatingGalleries
+            && !retryingPushInstanceIDs.contains(instance.storageKey)
+    }
+
+    var readyInstances: [InstanceConfig] {
+        config.instances.filter { canSync($0) }
+    }
+
+    var hasAttentionNeeded: Bool {
+        _ = credentialsVersion
+        _ = pendingPushVersion
+        _ = syncStateVersion
+        if lastError != nil { return true }
+        if !isPhotoAccessGranted && !isVerifyingPhotoAccess { return true }
+        if needsFullDiskAccessForPeople { return true }
+        if !pendingDevicePushes.isEmpty { return true }
+        for instance in config.instances where instance.enabled {
+            if !validationIssues(for: instance).isEmpty { return true }
+            if syncStateStore.syncRecord(for: instance.storageKey).lastError != nil { return true }
         }
+        return false
     }
 
     var isPhotoAccessGranted: Bool {
@@ -101,14 +147,15 @@ final class AppState {
             .map(\.name)
     }
 
-    var nextScheduledSyncDate: Date? {
-        guard let schedule = config.schedule, schedule.enabled else { return nil }
+    func nextScheduledSyncDate(for instance: InstanceConfig) -> Date? {
+        _ = syncStateVersion
+        guard instance.enabled, let schedule = instance.schedule, schedule.enabled else { return nil }
         let now = Date()
-        let lastRun = scheduleLastRun(for: schedule)
+        let lastRun = scheduleLastRun(for: instance, schedule: schedule)
         guard let next = schedule.nextRunDate(after: now, lastRun: lastRun) else { return nil }
 
         // Reflect the pending hourly retry instead of showing "now" while backing off.
-        if schedule.frequency == .oncePerDay, let lastFailure = lastScheduledFailureDate {
+        if schedule.frequency == .oncePerDay, let lastFailure = instanceLastScheduledFailureDate[instance.id] {
             let retryAt = lastFailure.addingTimeInterval(ScheduleConfig.oncePerDayRetryInterval)
             if next < retryAt {
                 return schedule.isDue(at: retryAt, lastRun: lastRun)
@@ -119,10 +166,24 @@ final class AppState {
         return next
     }
 
+    var nextScheduledSyncDate: Date? {
+        config.instances.compactMap { nextScheduledSyncDate(for: $0) }.min()
+    }
+
+    var nextScheduledSyncSummary: (instanceName: String, date: Date)? {
+        config.instances
+            .compactMap { inst -> (String, Date)? in
+                guard let date = nextScheduledSyncDate(for: inst) else { return nil }
+                return (inst.name, date)
+            }
+            .min(by: { $0.1 < $1.1 })
+    }
+
     /// Once-a-day schedules count any successful sync (manual or scheduled) toward the day's window;
     /// other frequencies track the last scheduled run slot.
-    private func scheduleLastRun(for schedule: ScheduleConfig) -> Date? {
-        schedule.frequency == .oncePerDay ? lastSyncDate : lastScheduledRunDate
+    private func scheduleLastRun(for instance: InstanceConfig, schedule: ScheduleConfig) -> Date? {
+        let record = syncStateStore.syncRecord(for: instance.storageKey)
+        return schedule.frequency == .oncePerDay ? record.lastSyncDate : record.lastScheduledRunDate
     }
 
     static var configFileURL: URL {
@@ -133,10 +194,34 @@ final class AppState {
     }
 
     init() {
-        let (loadedConfig, loadWarning, needsSave) = Self.loadConfig()
+        var (loadedConfig, loadWarning, needsSave) = Self.loadConfig()
+        let legacyLastSync = UserDefaults.standard.object(forKey: Self.lastSyncDateKey) as? Date
+        let legacyLastScheduled = UserDefaults.standard.object(forKey: Self.lastScheduledRunKey) as? Date
+
+        // One-time migration: copy any legacy global schedule onto each instance and clear the global field.
+        if let legacySchedule = loadedConfig.schedule {
+            for idx in loadedConfig.instances.indices where loadedConfig.instances[idx].schedule == nil {
+                loadedConfig.instances[idx].schedule = legacySchedule
+            }
+            loadedConfig.schedule = nil
+            needsSave = true
+        }
+
         self.config = loadedConfig
-        self.lastSyncDate = UserDefaults.standard.object(forKey: Self.lastSyncDateKey) as? Date
-        self.lastScheduledRunDate = UserDefaults.standard.object(forKey: Self.lastScheduledRunKey) as? Date
+        self.lastSyncDate = legacyLastSync
+
+        // Seed per-instance sync records from legacy global timestamps if not yet recorded.
+        if legacyLastSync != nil || legacyLastScheduled != nil {
+            for instance in loadedConfig.instances {
+                var record = syncStateStore.syncRecord(for: instance.storageKey)
+                if record.lastSyncDate == nil && record.lastScheduledRunDate == nil {
+                    record.lastSyncDate = legacyLastSync
+                    record.lastScheduledRunDate = legacyLastScheduled
+                    syncStateStore.setSyncRecord(record, for: instance.storageKey)
+                }
+            }
+        }
+
         if let loadWarning {
             self.lastError = loadWarning
         }
@@ -231,8 +316,11 @@ final class AppState {
             let data = try Data(contentsOf: url)
             let imported = try JSONDecoder().decode(AppConfig.self, from: data)
             var merged = imported
-            if merged.schedule == nil {
-                merged.schedule = config.schedule ?? ScheduleConfig(enabled: false, hour: 12, minute: 0)
+            if let importedSchedule = merged.schedule {
+                for idx in merged.instances.indices where merged.instances[idx].schedule == nil {
+                    merged.instances[idx].schedule = importedSchedule
+                }
+                merged.schedule = nil
             }
             config = merged
             saveConfig()
@@ -445,7 +533,7 @@ final class AppState {
 
     func retryDevicePush(for instance: InstanceConfig) {
         let key = instance.storageKey
-        guard !isSyncing, !isMutatingGalleries, !retryingPushInstanceIDs.contains(key) else { return }
+        guard !isSyncing(instance), !isMutatingGalleries, !retryingPushInstanceIDs.contains(key) else { return }
         guard let pending = syncStateStore.pendingDevicePush(for: key) else { return }
 
         retryingPushInstanceIDs.insert(key)
@@ -494,12 +582,31 @@ final class AppState {
 
     // MARK: - Sync & Scheduling
 
-    func startSync(isScheduled: Bool = false) {
-        guard !isSyncing, !isMutatingGalleries, !isRetryingDevicePush else { return }
-        isSyncing = true
-        lastError = nil
-        currentProgress = SyncProgress(instanceName: "", phase: "Starting sync...")
-        let snapshot = config
+    func startSyncAllReady(isScheduled: Bool = false) {
+        guard isPhotoAccessGranted, !isMutatingGalleries else { return }
+        for instance in readyInstances {
+            startSync(instance: instance, isScheduled: isScheduled)
+        }
+    }
+
+    func startSync(instance: InstanceConfig, isScheduled: Bool = false) {
+        let instanceID = instance.id
+        let stateKey = instance.storageKey
+        guard !syncingInstanceIDs.contains(instanceID),
+              !isMutatingGalleries,
+              !retryingPushInstanceIDs.contains(stateKey),
+              isPhotoAccessGranted,
+              validationIssues(for: instance).isEmpty
+        else { return }
+
+        syncingInstanceIDs.insert(instanceID)
+        instanceProgress[instanceID] = SyncProgress(instanceName: instance.name, phase: "Starting sync...")
+        var initialRecord = syncStateStore.syncRecord(for: stateKey)
+        initialRecord.lastError = nil
+        syncStateStore.setSyncRecord(initialRecord, for: stateKey)
+        syncStateVersion += 1
+
+        let snapshot = instance
         let library = photoLibrary
 
         enum SyncEvent: Sendable {
@@ -513,8 +620,8 @@ final class AppState {
                 guard let self else { break }
                 switch event {
                 case .progress(let progress):
-                    if self.isSyncing {
-                        self.currentProgress = progress
+                    if self.syncingInstanceIDs.contains(instanceID) {
+                        self.instanceProgress[instanceID] = progress
                     }
                 case .log(let message):
                     self.appendLog(message)
@@ -522,10 +629,10 @@ final class AppState {
             }
         }
 
-        syncTask = Task {
+        syncTasks[instanceID] = Task {
             do {
-                try await engine.runSync(
-                    config: snapshot,
+                let syncedCount = try await engine.runSync(
+                    instance: snapshot,
                     credentialStore: credentialStore,
                     photoLibrary: library,
                     stateStore: syncStateStore,
@@ -542,38 +649,62 @@ final class AppState {
                 let completedAt = Date()
                 self.lastSyncDate = completedAt
                 UserDefaults.standard.set(completedAt, forKey: Self.lastSyncDateKey)
-                self.consecutiveScheduledFailures = 0
-                self.lastScheduledFailureDate = nil
+
+                var updated = self.syncStateStore.syncRecord(for: stateKey)
+                updated.lastSyncDate = completedAt
+                updated.lastSyncedPhotoCount = syncedCount
+                updated.lastError = nil
                 if isScheduled {
-                    self.lastScheduledRunDate = completedAt
+                    updated.lastScheduledRunDate = completedAt
                 }
-                self.appendLog("All enabled instances synced successfully.")
+                self.syncStateStore.setSyncRecord(updated, for: stateKey)
+                self.instanceConsecutiveScheduledFailures[instanceID] = 0
+                self.instanceLastScheduledFailureDate[instanceID] = nil
+                self.appendLog("[\(snapshot.name)] Synced \(syncedCount) photo(s) successfully.")
             } catch is CancellationError {
                 continuation.finish()
                 await eventConsumer.value
-                self.handleCancellation(isScheduled: isScheduled)
+                self.handleCancellation(for: snapshot, isScheduled: isScheduled)
             } catch let error as URLError where error.code == .cancelled {
                 continuation.finish()
                 await eventConsumer.value
-                self.handleCancellation(isScheduled: isScheduled)
+                self.handleCancellation(for: snapshot, isScheduled: isScheduled)
             } catch {
                 continuation.finish()
                 await eventConsumer.value
                 if isScheduled {
-                    self.handleScheduledFailure(error)
+                    self.handleScheduledFailure(error, for: snapshot)
                 }
-                self.lastError = error.localizedDescription
-                self.appendLog("Sync failed: \(error.localizedDescription)")
+                var updated = self.syncStateStore.syncRecord(for: stateKey)
+                updated.lastError = error.localizedDescription
+                self.syncStateStore.setSyncRecord(updated, for: stateKey)
+                self.appendLog("[\(snapshot.name)] Sync failed: \(error.localizedDescription)")
             }
             self.pendingPushVersion += 1
-            self.isSyncing = false
-            self.currentProgress = nil
-            self.syncTask = nil
+            self.syncStateVersion += 1
+            self.syncingInstanceIDs.remove(instanceID)
+            self.instanceProgress.removeValue(forKey: instanceID)
+            self.syncTasks.removeValue(forKey: instanceID)
         }
     }
 
-    func cancelSync() {
-        syncTask?.cancel()
+    func cancelSync(instanceID: UUID) {
+        syncTasks[instanceID]?.cancel()
+    }
+
+    func cancelAllSyncs() {
+        for task in syncTasks.values {
+            task.cancel()
+        }
+    }
+
+    func clearError(for instance: InstanceConfig) {
+        var record = syncStateStore.syncRecord(for: instance.storageKey)
+        if record.lastError != nil {
+            record.lastError = nil
+            syncStateStore.setSyncRecord(record, for: instance.storageKey)
+            syncStateVersion += 1
+        }
     }
 
     func appendLog(_ message: String) {
@@ -587,57 +718,68 @@ final class AppState {
         logs.removeAll()
     }
 
-    /// Seeds `lastScheduledRunDate` when the user enables or edits the schedule so
+    /// Seeds `lastScheduledRunDate` when the user enables or edits an instance's schedule so
     /// adjusting the time picker doesn't immediately ambush them with a sync 30s later.
-    func seedScheduleAfterEdit() {
-        lastScheduledRunDate = Date()
-        lastScheduledFailureDate = nil
-        consecutiveScheduledFailures = 0
+    func seedScheduleAfterEdit(for instance: InstanceConfig) {
+        var record = syncStateStore.syncRecord(for: instance.storageKey)
+        record.lastScheduledRunDate = Date()
+        syncStateStore.setSyncRecord(record, for: instance.storageKey)
+        instanceLastScheduledFailureDate[instance.id] = nil
+        instanceConsecutiveScheduledFailures[instance.id] = 0
+        syncStateVersion += 1
     }
 
-    private func handleCancellation(isScheduled: Bool) {
-        if isScheduled, config.schedule?.frequency == .oncePerDay {
+    private func handleCancellation(for instance: InstanceConfig, isScheduled: Bool) {
+        if isScheduled, instance.schedule?.frequency == .oncePerDay {
             // Once-a-day schedules must still sync today, so treat a cancel as a failed attempt and retry in an hour.
-            consecutiveScheduledFailures += 1
-            lastScheduledFailureDate = Date()
-            appendLog("Sync cancelled. Scheduled sync will retry in 1 hour.")
+            let count = (instanceConsecutiveScheduledFailures[instance.id] ?? 0) + 1
+            instanceConsecutiveScheduledFailures[instance.id] = count
+            instanceLastScheduledFailureDate[instance.id] = Date()
+            appendLog("[\(instance.name)] Sync cancelled. Scheduled sync will retry in 1 hour.")
             return
         }
         if isScheduled {
             // Do not immediately re-trigger the cancelled scheduled slot on the next 30s timer tick.
-            lastScheduledRunDate = Date()
-            consecutiveScheduledFailures = 0
-            lastScheduledFailureDate = nil
+            var record = syncStateStore.syncRecord(for: instance.storageKey)
+            record.lastScheduledRunDate = Date()
+            syncStateStore.setSyncRecord(record, for: instance.storageKey)
+            instanceConsecutiveScheduledFailures[instance.id] = 0
+            instanceLastScheduledFailureDate[instance.id] = nil
         }
-        appendLog("Sync cancelled.")
+        appendLog("[\(instance.name)] Sync cancelled.")
     }
 
-    private func handleScheduledFailure(_ error: Error) {
+    private func handleScheduledFailure(_ error: Error, for instance: InstanceConfig) {
         let now = Date()
-        if config.schedule?.frequency == .oncePerDay {
+        let instanceID = instance.id
+        if instance.schedule?.frequency == .oncePerDay {
             // Mirror the launchd job this replaces: keep retrying hourly until a sync succeeds in today's window.
-            consecutiveScheduledFailures += 1
-            lastScheduledFailureDate = now
-            appendLog("Scheduled sync will retry in 1 hour (attempt \(consecutiveScheduledFailures) failed).")
+            let count = (instanceConsecutiveScheduledFailures[instanceID] ?? 0) + 1
+            instanceConsecutiveScheduledFailures[instanceID] = count
+            instanceLastScheduledFailureDate[instanceID] = now
+            appendLog("[\(instance.name)] Scheduled sync will retry in 1 hour (attempt \(count) failed).")
             return
         }
         if Self.isNonRetryableScheduledError(error) {
-            // Do not auto-retry broken credentials, permissions, or empty-match configs until the next scheduled slot.
-            lastScheduledRunDate = now
-            consecutiveScheduledFailures = 0
-            lastScheduledFailureDate = nil
-            appendLog("Scheduled sync will wait until the next scheduled slot due to a non-transient error.")
+            var record = syncStateStore.syncRecord(for: instance.storageKey)
+            record.lastScheduledRunDate = now
+            syncStateStore.setSyncRecord(record, for: instance.storageKey)
+            instanceConsecutiveScheduledFailures[instanceID] = 0
+            instanceLastScheduledFailureDate[instanceID] = nil
+            appendLog("[\(instance.name)] Scheduled sync will wait until the next scheduled slot due to a non-transient error.")
             return
         }
 
-        consecutiveScheduledFailures += 1
-        lastScheduledFailureDate = now
-        if consecutiveScheduledFailures >= 3 {
-            // Cap transient retries at 3 per scheduled slot to avoid infinite retry storms.
-            lastScheduledRunDate = now
-            consecutiveScheduledFailures = 0
-            lastScheduledFailureDate = nil
-            appendLog("Scheduled sync reached maximum retry attempts; waiting until the next scheduled slot.")
+        let count = (instanceConsecutiveScheduledFailures[instanceID] ?? 0) + 1
+        instanceConsecutiveScheduledFailures[instanceID] = count
+        instanceLastScheduledFailureDate[instanceID] = now
+        if count >= 3 {
+            var record = syncStateStore.syncRecord(for: instance.storageKey)
+            record.lastScheduledRunDate = now
+            syncStateStore.setSyncRecord(record, for: instance.storageKey)
+            instanceConsecutiveScheduledFailures[instanceID] = 0
+            instanceLastScheduledFailureDate[instanceID] = nil
+            appendLog("[\(instance.name)] Scheduled sync reached maximum retry attempts; waiting until the next scheduled slot.")
         }
     }
 
@@ -649,6 +791,15 @@ final class AppState {
             return true
         }
         if case SyncError.missingCredentials = error {
+            return true
+        }
+        if case SyncError.missingTargetGallery = error {
+            return true
+        }
+        if case SyncError.missingSourceAlbum = error {
+            return true
+        }
+        if case SyncError.missingFrameOrientation = error {
             return true
         }
         if case SyncError.noPhotosUploaded = error {
@@ -680,29 +831,34 @@ final class AppState {
     }
 
     private func checkSchedule() {
-        guard let schedule = config.schedule,
-              schedule.enabled,
-              !isSyncing,
-              !isMutatingGalleries,
-              !isRetryingDevicePush,
-              !config.instances.filter(\.enabled).isEmpty
-        else { return }
-        guard isPhotoAccessGranted else { return }
-
+        guard isPhotoAccessGranted, !isMutatingGalleries else { return }
         let now = Date()
-        // Once-a-day schedules retry hourly without a cap. Other frequencies use exponential
-        // backoff between transient retries: 5 min, 15 min (capped at 3 attempts per slot).
-        if let lastFailure = lastScheduledFailureDate, consecutiveScheduledFailures > 0 {
-            let backoffSeconds = schedule.frequency == .oncePerDay
-                ? ScheduleConfig.oncePerDayRetryInterval
-                : 300.0 * pow(3.0, Double(consecutiveScheduledFailures - 1))
-            if now.timeIntervalSince(lastFailure) < backoffSeconds {
-                return
-            }
-        }
 
-        guard schedule.isDue(at: now, lastRun: scheduleLastRun(for: schedule)) else { return }
-        appendLog("Starting scheduled sync (\(schedule.frequency.displayName)).")
-        startSync(isScheduled: true)
+        for instance in config.instances {
+            guard instance.enabled,
+                  let schedule = instance.schedule,
+                  schedule.enabled,
+                  canSync(instance)
+            else { continue }
+
+            // Once-a-day schedules retry hourly without a cap. Other frequencies use exponential
+            // backoff between transient retries: 5 min, 15 min (capped at 3 attempts per slot).
+            if let lastFailure = instanceLastScheduledFailureDate[instance.id],
+               let failures = instanceConsecutiveScheduledFailures[instance.id],
+               failures > 0
+            {
+                let backoffSeconds = schedule.frequency == .oncePerDay
+                    ? ScheduleConfig.oncePerDayRetryInterval
+                    : 300.0 * pow(3.0, Double(failures - 1))
+                if now.timeIntervalSince(lastFailure) < backoffSeconds {
+                    continue
+                }
+            }
+
+            let lastRun = scheduleLastRun(for: instance, schedule: schedule)
+            guard schedule.isDue(at: now, lastRun: lastRun) else { continue }
+            appendLog("[\(instance.name)] Starting scheduled sync (\(schedule.frequency.displayName)).")
+            startSync(instance: instance, isScheduled: true)
+        }
     }
 }

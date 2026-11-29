@@ -2,6 +2,13 @@
 
 All notable changes to **MeuralSync** are documented in this file.
 
+## v1.0.24
+
+- Redesigned the menu bar popover with per-instance status cards showing live sync progress, last-synced time & photo count, per-frame **Sync / Cancel** buttons, inline **Retry** for failed frame pushes, and **Fix** buttons that jump straight to incomplete settings.
+- Made instances run independently and concurrently (only guarding against two instances simultaneously updating the exact same Meural gallery).
+- Moved sync schedules to be **per-instance** in the Instances tab (automatically migrating any existing global schedule) with independent per-instance retry backoff and persisted sync history.
+- Added unified instance validation across the sidebar, editor banner, menu bar, and menu bar icon badge; new instances start disabled until configured.
+
 ## v1.0.23
 
 - Required an explicit **Frame Orientation** (**Portrait** or **Landscape**) when no Meural frame is selected for an instance, hiding **Auto (from Meural)** in Settings and validating before sync.

@@ -18,7 +18,7 @@ struct MeuralSyncApp: App {
         } label: {
             MenuBarIconLabel(
                 isSyncing: appState.isSyncing,
-                hasError: appState.lastError != nil
+                hasError: appState.hasAttentionNeeded
             )
         }
         .menuBarExtraStyle(.window)

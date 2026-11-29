@@ -27,6 +27,7 @@ public enum SyncError: Error, LocalizedError, Sendable {
     case missingCredentials([String])
     case missingTargetGallery(String)
     case targetGalleryNotFound(String, Int)
+    case targetGalleryBusy(String, Int)
     case missingSourceAlbum(String)
     case missingFrameOrientation(String)
     case noPhotosUploaded(String)
@@ -43,6 +44,8 @@ public enum SyncError: Error, LocalizedError, Sendable {
             return "No target Meural gallery is selected for '\(instanceName)'. Choose a gallery in Settings or switch to Create & Delete Gallery mode."
         case .targetGalleryNotFound(let instanceName, let galleryID):
             return "Target Meural gallery #\(galleryID) for '\(instanceName)' was not found on the account."
+        case .targetGalleryBusy(let instanceName, let galleryID):
+            return "Target Meural gallery #\(galleryID) for '\(instanceName)' is already being synced by another instance."
         case .missingSourceAlbum(let instanceName):
             return "No Apple Photos album is selected for '\(instanceName)'. Choose an album in Settings or switch to People selection mode."
         case .missingFrameOrientation(let instanceName):
@@ -63,11 +66,16 @@ public actor SyncEngine {
     public typealias ClientFactory = @Sendable (String, any CredentialStoring, @escaping @Sendable (String) -> Void) -> MeuralClient
 
     private let logger = Logger(subsystem: "com.ablyler.MeuralSync", category: "SyncEngine")
-    private var isRunning = false
+    private var runningInstanceIDs: Set<UUID> = []
+    private var activeTargetGalleries: [UUID: Int] = [:]
 
     public init() {}
 
-    public var syncing: Bool { isRunning }
+    public var syncing: Bool { !runningInstanceIDs.isEmpty }
+
+    public func isSyncing(instanceID: UUID) -> Bool {
+        runningInstanceIDs.contains(instanceID)
+    }
 
     // MARK: - Pure Selection Helpers (Testable)
 
@@ -154,6 +162,65 @@ public actor SyncEngine {
 
     // MARK: - Full Sync Execution
 
+    /// Runs a single instance independently. Multiple distinct instances may run concurrently
+    /// unless they target the exact same Meural gallery in Update Existing Gallery mode.
+    /// Returns the number of photos synced.
+    @discardableResult
+    public func runSync(
+        instance: InstanceConfig,
+        credentialStore: any CredentialStoring = KeychainCredentialStore(),
+        photoLibrary: any PhotoLibraryProviding = PhotoKitLibrary(),
+        exporter: any PhotoExporting = PhotoKitExporter(),
+        stateStore: any SyncStateStoring = FileSyncStateStore(),
+        clientFactory: ClientFactory? = nil,
+        onProgress: @escaping @Sendable (SyncProgress) -> Void = { _ in },
+        onLog: @escaping @Sendable (String) -> Void = { _ in }
+    ) async throws -> Int {
+        guard !runningInstanceIDs.contains(instance.id) else {
+            throw SyncError.alreadyRunning
+        }
+        if instance.gallerySyncMode == .updateExisting,
+           let targetID = instance.targetGalleryId,
+           activeTargetGalleries.values.contains(targetID)
+        {
+            throw SyncError.targetGalleryBusy(instance.name, targetID)
+        }
+        guard let credentialKey = resolveCredentialKey(for: instance, in: credentialStore) else {
+            throw SyncError.missingCredentials([instance.name])
+        }
+
+        runningInstanceIDs.insert(instance.id)
+        if instance.gallerySyncMode == .updateExisting, let targetID = instance.targetGalleryId {
+            activeTargetGalleries[instance.id] = targetID
+        }
+        defer {
+            runningInstanceIDs.remove(instance.id)
+            activeTargetGalleries.removeValue(forKey: instance.id)
+        }
+
+        let activity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .idleSystemSleepDisabled],
+            reason: "MeuralSync photo sync (\(instance.name))"
+        )
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+
+        let makeClient: ClientFactory = clientFactory ?? { key, store, logHandler in
+            MeuralClient(instanceName: key, credentialStore: store, logHandler: logHandler)
+        }
+
+        return try await processInstance(
+            instance,
+            credentialKey: credentialKey,
+            credentialStore: credentialStore,
+            photoLibrary: photoLibrary,
+            exporter: exporter,
+            stateStore: stateStore,
+            clientFactory: makeClient,
+            onProgress: onProgress,
+            onLog: onLog
+        )
+    }
+
     public func runSync(
         config: AppConfig,
         credentialStore: any CredentialStoring = KeychainCredentialStore(),
@@ -164,17 +231,11 @@ public actor SyncEngine {
         onProgress: @escaping @Sendable (SyncProgress) -> Void = { _ in },
         onLog: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws {
-        guard !isRunning else { throw SyncError.alreadyRunning }
-        isRunning = true
-        defer { isRunning = false }
-
-        let activity = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiated, .idleSystemSleepDisabled],
-            reason: "MeuralSync photo sync"
-        )
-        defer { ProcessInfo.processInfo.endActivity(activity) }
-
         let enabledInstances = config.instances.filter(\.enabled)
+        if enabledInstances.contains(where: { runningInstanceIDs.contains($0.id) }) {
+            throw SyncError.alreadyRunning
+        }
+
         let missing = enabledInstances
             .filter { resolveCredentialKey(for: $0, in: credentialStore) == nil }
             .map(\.name)
@@ -182,23 +243,17 @@ public actor SyncEngine {
             throw SyncError.missingCredentials(missing)
         }
 
-        let makeClient: ClientFactory = clientFactory ?? { key, store, logHandler in
-            MeuralClient(instanceName: key, credentialStore: store, logHandler: logHandler)
-        }
-
         var failures: [(instanceName: String, error: Error)] = []
         for instance in enabledInstances {
             try Task.checkCancellation()
-            let credentialKey = resolveCredentialKey(for: instance, in: credentialStore) ?? instance.storageKey
             do {
-                try await processInstance(
-                    instance,
-                    credentialKey: credentialKey,
+                _ = try await runSync(
+                    instance: instance,
                     credentialStore: credentialStore,
                     photoLibrary: photoLibrary,
                     exporter: exporter,
                     stateStore: stateStore,
-                    clientFactory: makeClient,
+                    clientFactory: clientFactory,
                     onProgress: onProgress,
                     onLog: onLog
                 )
@@ -246,7 +301,7 @@ public actor SyncEngine {
         clientFactory: ClientFactory,
         onProgress: @escaping @Sendable (SyncProgress) -> Void,
         onLog: @escaping @Sendable (String) -> Void
-    ) async throws {
+    ) async throws -> Int {
         let instanceName = instance.name
         let stateKey = instance.storageKey
         let log: @Sendable (String) -> Void = { [logger] msg in
@@ -685,5 +740,6 @@ public actor SyncEngine {
                 total: selectedPhotos.count
             )
         )
+        return selectedPhotos.count
     }
 }

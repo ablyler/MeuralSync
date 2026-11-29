@@ -1452,4 +1452,121 @@ struct CoreIntegrationTests {
             )
         }
     }
+
+    @Test("Per-instance schedules, validationIssues, sync records, and concurrent instance syncs work independently")
+    func perInstanceValidationScheduleAndConcurrency() async throws {
+        // 1. Validation issues catch every blocking config state
+        let incomplete = InstanceConfig(
+            name: "Broken",
+            sendToDevices: true,
+            deviceId: nil,
+            frameOrientation: .auto,
+            gallerySyncMode: .updateExisting,
+            targetGalleryId: nil,
+            photoSelectionMode: .album,
+            sourceAlbumIdentifier: nil,
+            sourceAlbumName: nil
+        )
+        let issues = incomplete.validationIssues(hasCredentials: false)
+        let issueIDs = Set(issues.map(\.id))
+        #expect(issueIDs == Set(["credentials", "device", "orientation", "target_gallery", "source_album"]))
+
+        let valid = InstanceConfig(
+            name: "Ready",
+            sendToDevices: true,
+            deviceId: 10,
+            frameOrientation: .auto,
+            gallerySyncMode: .createAndDelete,
+            photoSelectionMode: .people,
+            destinationAlbumName: "Living Room - :date:",
+            schedule: ScheduleConfig(enabled: true, frequency: .oncePerDay, windowStartHour: 8, windowEndHour: 22)
+        )
+        #expect(valid.validationIssues(hasCredentials: true).isEmpty)
+
+        // 2. Per-instance schedule persists cleanly in JSON
+        let decoded = try JSONDecoder().decode(InstanceConfig.self, from: JSONEncoder().encode(valid))
+        #expect(decoded.schedule?.enabled == true)
+        #expect(decoded.schedule?.frequency == .oncePerDay)
+        #expect(decoded.schedule?.windowStartHour == 8)
+
+        // 3. Per-instance sync record persists in FileSyncStateStore
+        let stateURL = FileManager.default.temporaryDirectory.appendingPathComponent("sync-rec-\(UUID().uuidString).json")
+        let store1 = FileSyncStateStore(fileURL: stateURL)
+        let now = Date(timeIntervalSince1970: 1_764_300_000)
+        store1.setSyncRecord(
+            InstanceSyncRecord(lastSyncDate: now, lastScheduledRunDate: now, lastSyncedPhotoCount: 42, lastError: nil),
+            for: valid.storageKey
+        )
+        let store2 = FileSyncStateStore(fileURL: stateURL)
+        let loadedRec = store2.syncRecord(for: valid.storageKey)
+        #expect(loadedRec.lastSyncedPhotoCount == 42)
+        #expect(loadedRec.lastSyncDate == now)
+        #expect(loadedRec.lastError == nil)
+
+        // 4. Two distinct instances run concurrently via SyncEngine.runSync(instance:)
+        final class StaticLib: PhotoLibraryProviding, @unchecked Sendable {
+            let photos: [PhotoMetadata]
+            init(photos: [PhotoMetadata]) { self.photos = photos }
+            func fetchAllPersonNames() async throws -> [String] { [] }
+            func queryPhotos(options: PhotosQueryOptions) async throws -> [PhotoMetadata] { photos }
+        }
+        final class FastExporter: PhotoExporting, @unchecked Sendable {
+            func exportPhoto(_ photo: PhotoMetadata, toDirectory directory: URL) async throws -> URL {
+                let url = directory.appendingPathComponent("\(photo.uuid).jpg")
+                let cs = CGColorSpaceCreateDeviceRGB()
+                let ctx = CGContext(data: nil, width: 300, height: 450, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+                try ImageProcessor.saveJPEG(ctx.makeImage()!, to: url)
+                return url
+            }
+        }
+
+        let instA = InstanceConfig(name: "Frame A", sendToDevices: false, frameOrientation: .portrait, photoCount: 1, destinationAlbumName: "Frame A - :date:", randomizeGalleryName: false, uploadIntervalSeconds: 0)
+        let instB = InstanceConfig(name: "Frame B", sendToDevices: false, frameOrientation: .portrait, photoCount: 1, destinationAlbumName: "Frame B - :date:", randomizeGalleryName: false, uploadIntervalSeconds: 0)
+        let credStore = InMemoryCredentialStore()
+        try credStore.setCredentials(MeuralCredentials(email: "a@example.com", password: "pw"), for: instA.storageKey)
+        try credStore.setCredentials(MeuralCredentials(email: "b@example.com", password: "pw"), for: instB.storageKey)
+
+        let transport = MockTransport { request in
+            let url = request.url?.absoluteString ?? ""
+            let method = request.httpMethod ?? "GET"
+            if url.contains("cognito-idp") {
+                return (Data(#"{"AuthenticationResult":{"AccessToken":"tok"}}"#.utf8), 200)
+            }
+            if method == "POST" && url.hasSuffix("/galleries") {
+                return (Data(#"{"data":{"id":500,"name":"Gallery","items":[]}}"#.utf8), 200)
+            }
+            if method == "POST" && url.hasSuffix("/items") {
+                return (Data(#"{"data":{"id":900}}"#.utf8), 200)
+            }
+            if method == "POST" && url.contains("/galleries/500/items/") {
+                return (Data(#"{}"#.utf8), 200)
+            }
+            return (Data(#"{"data":[]}"#.utf8), 200)
+        }
+
+        let lib = StaticLib(photos: [PhotoMetadata(uuid: "CONC-1", date: now, width: 300, height: 450, curationScore: 0.9)])
+        let exp = FastExporter()
+        let memState = InMemorySyncStateStore()
+        let engine = SyncEngine()
+
+        async let countA = engine.runSync(
+            instance: instA,
+            credentialStore: credStore,
+            photoLibrary: lib,
+            exporter: exp,
+            stateStore: memState,
+            clientFactory: { name, cs, log in MeuralClient(instanceName: name, credentialStore: cs, transport: transport, sleepHandler: { _ in }, logHandler: log) }
+        )
+        async let countB = engine.runSync(
+            instance: instB,
+            credentialStore: credStore,
+            photoLibrary: lib,
+            exporter: exp,
+            stateStore: memState,
+            clientFactory: { name, cs, log in MeuralClient(instanceName: name, credentialStore: cs, transport: transport, sleepHandler: { _ in }, logHandler: log) }
+        )
+        let (resA, resB) = try await (countA, countB)
+        #expect(resA == 1)
+        #expect(resB == 1)
+    }
 }

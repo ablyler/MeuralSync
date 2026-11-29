@@ -9,22 +9,40 @@ struct MenuBarView: View {
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
+        VStack(alignment: .leading, spacing: 10) {
+            // Header
+            HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("MeuralSync")
                         .font(.headline)
-                    statusSubtitle
+                    headerSubtitle
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if appState.isSyncing {
-                    ProgressView()
-                        .controlSize(.small)
+                Menu {
+                    if appState.updater.isConfigured {
+                        Button("Check for Updates…") {
+                            appState.updater.checkForUpdates()
+                        }
+                        .disabled(!appState.updater.canCheckForUpdates)
+                        Divider()
+                    }
+                    Button("Quit MeuralSync") {
+                        NSApplication.shared.terminate(nil)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Updates and Quit")
             }
 
+            // Global permission banners
             if !appState.isPhotoAccessGranted && !appState.isVerifyingPhotoAccess {
                 HStack(spacing: 8) {
                     Image(systemName: "photo.badge.exclamationmark")
@@ -82,75 +100,6 @@ struct MenuBarView: View {
                 .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             }
 
-            let missingCreds = appState.missingCredentialsInstanceNames
-            if !missingCreds.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "key.fill")
-                        .foregroundStyle(.orange)
-                    Text("Missing Meural credentials for \(missingCreds.joined(separator: ", ")).")
-                        .font(.caption)
-                    Spacer()
-                    Button("Configure") {
-                        DockVisibilityManager.shared.showInDockAndActivate()
-                        openSettings()
-                    }
-                    .controlSize(.small)
-                }
-                .padding(8)
-                .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            }
-
-            ForEach(appState.pendingDevicePushes) { item in
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Failed to send '\(item.push.galleryName)' to \(item.instance.name).")
-                            .font(.caption.bold())
-                        Text(item.push.errorMessage)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-                    Spacer(minLength: 4)
-                    if appState.retryingPushInstanceIDs.contains(item.id) {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Button("Retry") {
-                            appState.retryDevicePush(for: item.instance)
-                        }
-                        .controlSize(.small)
-                        .disabled(appState.isSyncing || appState.isMutatingGalleries)
-                    }
-                    Button {
-                        appState.clearPendingDevicePush(for: item.instance)
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Dismiss")
-                }
-                .padding(8)
-                .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            }
-
-            if let progress = appState.currentProgress {
-                VStack(alignment: .leading, spacing: 4) {
-                    if !progress.instanceName.isEmpty {
-                        Text(progress.instanceName)
-                            .font(.caption.bold())
-                    }
-                    Text(progress.phase)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if progress.total > 0 {
-                        ProgressView(value: progress.fractionCompleted)
-                    }
-                }
-            }
-
             if let err = appState.lastError {
                 HStack(alignment: .top, spacing: 6) {
                     Text(err)
@@ -167,97 +116,312 @@ struct MenuBarView: View {
                     .buttonStyle(.plain)
                     .help("Dismiss error")
                 }
+                .padding(8)
+                .background(.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            // Per-instance rows
+            if appState.config.instances.isEmpty {
+                VStack(spacing: 8) {
+                    Text("No frames configured yet.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Open Settings…") {
+                        DockVisibilityManager.shared.showInDockAndActivate()
+                        openSettings()
+                    }
+                    .controlSize(.small)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            } else {
+                VStack(spacing: 7) {
+                    ForEach(appState.config.instances) { instance in
+                        instanceRow(for: instance)
+                    }
+                }
             }
 
             Divider()
 
-            HStack {
-                if appState.isSyncing {
-                    Button("Cancel Sync") {
-                        appState.cancelSync()
+            // Bottom action bar
+            HStack(spacing: 6) {
+                let readyCount = appState.readyInstances.count
+                if appState.isSyncing && readyCount == 0 {
+                    Button {
+                        appState.cancelAllSyncs()
+                    } label: {
+                        Text(appState.syncingInstanceIDs.count > 1 ? "Cancel All" : "Cancel Sync")
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                 } else {
-                    Button("Sync Now") {
-                        appState.startSync()
+                    Button {
+                        appState.startSyncAllReady()
+                    } label: {
+                        Text(readyCount > 0 ? "Sync All Ready (\(readyCount))" : "Sync All")
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(
-                        appState.config.instances.filter(\.enabled).isEmpty
-                            || !appState.isPhotoAccessGranted
-                            || !missingCreds.isEmpty
-                            || appState.isMutatingGalleries
-                            || appState.isRetryingDevicePush
-                    )
+                    .disabled(readyCount == 0)
                 }
 
-                Spacer()
-
-                Button("Albums") {
+                Button {
                     DockVisibilityManager.shared.showInDockAndActivate()
                     openWindow(id: "galleries")
+                } label: {
+                    Image(systemName: "photo.on.rectangle.angled")
                 }
+                .help("Open Meural Galleries")
 
-                Button("Logs") {
+                Button {
                     DockVisibilityManager.shared.showInDockAndActivate()
                     openWindow(id: "logs")
+                } label: {
+                    Image(systemName: "doc.text")
                 }
+                .help("Open Sync Logs")
 
-                Button("Settings…") {
+                Button {
                     DockVisibilityManager.shared.showInDockAndActivate()
                     openSettings()
+                } label: {
+                    Image(systemName: "gearshape")
                 }
-            }
-
-            Divider()
-
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(appState.config.instances.filter(\.enabled).count) enabled instance(s)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    if let next = appState.nextScheduledSyncDate {
-                        Text("Next sync: \(next.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                if appState.updater.isConfigured {
-                    Button("Updates…") {
-                        appState.updater.checkForUpdates()
-                    }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .disabled(!appState.updater.canCheckForUpdates)
-                    Text("·")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                }
-                Button("Quit") {
-                    NSApplication.shared.terminate(nil)
-                }
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .help("Open Settings…")
             }
         }
         .padding(14)
-        .frame(width: 360)
+        .frame(width: 380)
         .onAppear {
             appState.refreshPermissions()
         }
     }
 
     @ViewBuilder
-    private var statusSubtitle: some View {
-        if appState.isSyncing {
-            Text("Syncing…")
+    private var headerSubtitle: some View {
+        let activeCount = appState.syncingInstanceIDs.count
+        if activeCount > 0 {
+            Text(activeCount == 1 ? "Syncing 1 instance…" : "Syncing \(activeCount) instances…")
+        } else if let next = appState.nextScheduledSyncSummary {
+            Text("Next auto-sync: \(next.date.formatted(date: .abbreviated, time: .shortened)) (\(next.instanceName))")
+                .lineLimit(1)
         } else if let last = appState.lastSyncDate {
             Text("Last synced \(last.formatted(date: .abbreviated, time: .shortened))")
         } else {
             Text("Ready")
         }
+    }
+
+    @ViewBuilder
+    private func instanceRow(for instance: InstanceConfig) -> some View {
+        let isRunning = appState.isSyncing(instance)
+        let progress = appState.progress(for: instance)
+        let record = appState.syncRecord(for: instance)
+        let issues = appState.validationIssues(for: instance)
+        let pendingPush = appState.pendingDevicePushes.first(where: { $0.instance.id == instance.id })
+        let isRetryingPush = appState.retryingPushInstanceIDs.contains(instance.storageKey)
+        let hasWarning = instance.enabled && (!issues.isEmpty || pendingPush != nil)
+        let hasError = instance.enabled && record.lastError != nil && !isRunning
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                statusIndicator(
+                    enabled: instance.enabled,
+                    isRunning: isRunning,
+                    hasError: hasError,
+                    hasWarning: hasWarning
+                )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(instance.name.isEmpty ? "Untitled" : instance.name)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        if !instance.enabled {
+                            Text("Disabled")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if isRunning, let progress {
+                        Text(progress.phase)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else if instance.enabled, let firstIssue = issues.first {
+                        let extra = issues.count > 1 ? " (+\(issues.count - 1) more)" : ""
+                        Text("Setup needed: \(firstIssue.shortLabel)\(extra)")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                    } else if hasError, let err = record.lastError {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .lineLimit(2)
+                    } else {
+                        Text(idleSubtitle(for: instance, record: record))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                if isRunning {
+                    Button {
+                        appState.cancelSync(instanceID: instance.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .controlSize(.small)
+                    .help("Cancel sync for \(instance.name)")
+                } else if instance.enabled && !issues.isEmpty {
+                    Button("Fix") {
+                        appState.selectedSettingsInstanceID = instance.id
+                        DockVisibilityManager.shared.showInDockAndActivate()
+                        openSettings()
+                    }
+                    .controlSize(.small)
+                } else if hasError {
+                    HStack(spacing: 4) {
+                        Button("Logs") {
+                            DockVisibilityManager.shared.showInDockAndActivate()
+                            openWindow(id: "logs")
+                        }
+                        .controlSize(.small)
+
+                        Button {
+                            appState.startSync(instance: instance)
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .controlSize(.small)
+                        .disabled(!appState.canSync(instance))
+                        .help("Retry sync for \(instance.name)")
+                    }
+                } else {
+                    Button {
+                        appState.startSync(instance: instance)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .controlSize(.small)
+                    .disabled(!appState.canSync(instance))
+                    .help("Sync \(instance.name) now")
+                }
+            }
+
+            if isRunning, let progress, progress.total > 0 {
+                ProgressView(value: progress.fractionCompleted)
+                    .progressViewStyle(.linear)
+            }
+
+            if let pending = pendingPush {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                    Text("Push failed for '\(pending.push.galleryName)'")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                    Spacer()
+                    if isRetryingPush {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Button("Retry") {
+                            appState.retryDevicePush(for: instance)
+                        }
+                        .controlSize(.mini)
+                        .disabled(isRunning || appState.isMutatingGalleries)
+                    }
+                    Button {
+                        appState.clearPendingDevicePush(for: instance)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss failed push")
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            rowBackground(hasError: hasError, hasWarning: hasWarning),
+            in: RoundedRectangle(cornerRadius: 8)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(rowBorder(hasError: hasError, hasWarning: hasWarning), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func statusIndicator(enabled: Bool, isRunning: Bool, hasError: Bool, hasWarning: Bool) -> some View {
+        if isRunning {
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: 12, height: 12)
+        } else if !enabled {
+            Circle()
+                .fill(Color.secondary.opacity(0.4))
+                .frame(width: 8, height: 8)
+        } else if hasError {
+            Circle()
+                .fill(Color.red)
+                .frame(width: 8, height: 8)
+        } else if hasWarning {
+            Circle()
+                .fill(Color.orange)
+                .frame(width: 8, height: 8)
+        } else {
+            Circle()
+                .fill(Color.green)
+                .frame(width: 8, height: 8)
+        }
+    }
+
+    private func rowBackground(hasError: Bool, hasWarning: Bool) -> Color {
+        if hasError { return Color.red.opacity(0.08) }
+        if hasWarning { return Color.orange.opacity(0.08) }
+        return Color.secondary.opacity(0.07)
+    }
+
+    private func rowBorder(hasError: Bool, hasWarning: Bool) -> Color {
+        if hasError { return Color.red.opacity(0.28) }
+        if hasWarning { return Color.orange.opacity(0.28) }
+        return Color.secondary.opacity(0.14)
+    }
+
+    private func idleSubtitle(for instance: InstanceConfig, record: InstanceSyncRecord) -> String {
+        var parts: [String] = []
+        if let lastSync = record.lastSyncDate {
+            let rel = RelativeDateTimeFormatter()
+            rel.unitsStyle = .abbreviated
+            let timeStr = rel.localizedString(for: lastSync, relativeTo: Date())
+            if let count = record.lastSyncedPhotoCount {
+                parts.append("Synced \(timeStr) · \(count) photos")
+            } else {
+                parts.append("Synced \(timeStr)")
+            }
+        } else {
+            parts.append("Not synced yet")
+        }
+
+        if let next = appState.nextScheduledSyncDate(for: instance) {
+            parts.append("Next \(next.formatted(date: .omitted, time: .shortened))")
+        } else if instance.enabled {
+            parts.append("Manual")
+        }
+
+        return parts.joined(separator: " · ")
     }
 }

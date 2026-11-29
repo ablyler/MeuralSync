@@ -25,24 +25,44 @@ struct SettingsView: View {
 
 private struct InstancesSettingsTab: View {
     @Bindable var appState: AppState
-    @State private var selectedID: UUID?
     @State private var showingImporter = false
     @State private var pendingImportURL: URL?
     @State private var showingImportConfirmation = false
     @State private var showingDeleteConfirmation = false
 
+    private var selectedIDBinding: Binding<UUID?> {
+        Binding(
+            get: { appState.selectedSettingsInstanceID },
+            set: { appState.selectedSettingsInstanceID = $0 }
+        )
+    }
+
     var body: some View {
         HSplitView {
             VStack(spacing: 0) {
-                List(selection: $selectedID) {
+                List(selection: selectedIDBinding) {
                     ForEach(appState.config.instances) { inst in
-                        HStack {
+                        let issues = appState.validationIssues(for: inst)
+                        HStack(spacing: 6) {
                             Circle()
-                                .fill(inst.enabled ? Color.green : Color.secondary.opacity(0.4))
+                                .fill(sidebarDotColor(for: inst, issueCount: issues.count))
                                 .frame(width: 8, height: 8)
                                 .accessibilityLabel(inst.enabled ? "Enabled" : "Disabled")
-                            Text(inst.name.isEmpty ? "Untitled" : inst.name)
-                                .lineLimit(1)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(inst.name.isEmpty ? "Untitled" : inst.name)
+                                    .lineLimit(1)
+                                if inst.enabled && !issues.isEmpty {
+                                    Text(issues.count == 1 ? "1 issue" : "\(issues.count) issues")
+                                        .font(.caption2)
+                                        .foregroundStyle(.orange)
+                                } else if inst.schedule?.enabled == true {
+                                    Text(inst.schedule?.frequency.displayName ?? "")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 0)
                         }
                         .tag(inst.id)
                     }
@@ -52,9 +72,12 @@ private struct InstancesSettingsTab: View {
 
                 HStack(spacing: 6) {
                     Button {
-                        let newInstance = InstanceConfig(name: "Meural \(appState.config.instances.count + 1)")
+                        let newInstance = InstanceConfig(
+                            name: "Meural \(appState.config.instances.count + 1)",
+                            enabled: false
+                        )
                         appState.config.instances.append(newInstance)
-                        selectedID = newInstance.id
+                        appState.selectedSettingsInstanceID = newInstance.id
                         appState.saveConfig()
                     } label: {
                         Image(systemName: "plus")
@@ -67,7 +90,7 @@ private struct InstancesSettingsTab: View {
                     } label: {
                         Image(systemName: "minus")
                     }
-                    .disabled(selectedID == nil || appState.isSyncing || appState.isMutatingGalleries || appState.isRetryingDevicePush)
+                    .disabled(appState.selectedSettingsInstanceID == nil || appState.isSyncing || appState.isMutatingGalleries || appState.isRetryingDevicePush)
                     .accessibilityLabel("Delete Instance")
                     .help("Delete Selected Instance")
 
@@ -81,7 +104,7 @@ private struct InstancesSettingsTab: View {
                 }
                 .padding(8)
             }
-            .frame(minWidth: 190, maxWidth: 220)
+            .frame(minWidth: 190, maxWidth: 230)
 
             if let idx = selectedIndex {
                 InstanceEditorView(
@@ -94,8 +117,8 @@ private struct InstancesSettingsTab: View {
             }
         }
         .onAppear {
-            if selectedID == nil {
-                selectedID = appState.config.instances.first?.id
+            if appState.selectedSettingsInstanceID == nil {
+                appState.selectedSettingsInstanceID = appState.config.instances.first?.id
             }
         }
         .confirmationDialog(
@@ -107,7 +130,7 @@ private struct InstancesSettingsTab: View {
                 if let idx = selectedIndex {
                     let removed = appState.config.instances.remove(at: idx)
                     appState.deleteCredentials(for: removed)
-                    selectedID = appState.config.instances.isEmpty
+                    appState.selectedSettingsInstanceID = appState.config.instances.isEmpty
                         ? nil
                         : appState.config.instances[min(idx, appState.config.instances.count - 1)].id
                     appState.saveConfig()
@@ -127,7 +150,7 @@ private struct InstancesSettingsTab: View {
                     let accessed = url.startAccessingSecurityScopedResource()
                     defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                     appState.importConfigJSON(from: url)
-                    selectedID = appState.config.instances.first?.id
+                    appState.selectedSettingsInstanceID = appState.config.instances.first?.id
                     pendingImportURL = nil
                 }
             }
@@ -146,9 +169,15 @@ private struct InstancesSettingsTab: View {
         }
     }
 
+    private func sidebarDotColor(for inst: InstanceConfig, issueCount: Int) -> Color {
+        if !inst.enabled { return Color.secondary.opacity(0.4) }
+        if issueCount > 0 { return .orange }
+        return .green
+    }
+
     private var selectedIndex: Int? {
-        guard let selectedID else { return nil }
-        return appState.config.instances.firstIndex(where: { $0.id == selectedID })
+        guard let id = appState.selectedSettingsInstanceID else { return nil }
+        return appState.config.instances.firstIndex(where: { $0.id == id })
     }
 }
 
@@ -177,8 +206,54 @@ private struct InstanceEditorView: View {
         instance.sendToDevices && instance.deviceId != nil
     }
 
+    private func scheduleTimeBinding(
+        hour hourPath: WritableKeyPath<ScheduleConfig, Int>,
+        minute minutePath: WritableKeyPath<ScheduleConfig, Int>
+    ) -> Binding<Date> {
+        Binding(
+            get: {
+                let schedule = instance.schedule ?? ScheduleConfig()
+                var comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+                comps.hour = schedule[keyPath: hourPath]
+                comps.minute = schedule[keyPath: minutePath]
+                return Calendar.current.date(from: comps) ?? Date()
+            },
+            set: { date in
+                var s = instance.schedule ?? ScheduleConfig()
+                s[keyPath: hourPath] = Calendar.current.component(.hour, from: date)
+                s[keyPath: minutePath] = Calendar.current.component(.minute, from: date)
+                instance.schedule = s
+                appState.seedScheduleAfterEdit(for: instance)
+                appState.saveConfig()
+            }
+        )
+    }
+
     var body: some View {
+        let issues = appState.validationIssues(for: instance)
         Form {
+            if !issues.isEmpty {
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(
+                            issues.count == 1
+                                ? "1 item needed before this instance can sync"
+                                : "\(issues.count) items needed before this instance can sync",
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.orange)
+
+                        ForEach(issues) { issue in
+                            Text("• \(issue.detail)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
             Section("General") {
                 TextField("Instance Name", text: $instance.name)
                     .multilineTextAlignment(.trailing)
@@ -547,6 +622,130 @@ private struct InstanceEditorView: View {
                     }
                 }
             }
+
+            Section("Schedule") {
+                Toggle(
+                    "Enable Scheduled Sync",
+                    isOn: Binding(
+                        get: { instance.schedule?.enabled ?? false },
+                        set: { enabled in
+                            var s = instance.schedule ?? ScheduleConfig(enabled: enabled)
+                            s.enabled = enabled
+                            instance.schedule = s
+                            if enabled {
+                                appState.seedScheduleAfterEdit(for: instance)
+                            }
+                            appState.saveConfig()
+                        }
+                    )
+                )
+
+                if instance.schedule?.enabled == true {
+                    let schedule = instance.schedule ?? ScheduleConfig()
+
+                    Picker(
+                        "Frequency",
+                        selection: Binding(
+                            get: { schedule.frequency },
+                            set: { newFreq in
+                                var s = instance.schedule ?? ScheduleConfig()
+                                s.frequency = newFreq
+                                instance.schedule = s
+                                appState.seedScheduleAfterEdit(for: instance)
+                                appState.saveConfig()
+                            }
+                        )
+                    ) {
+                        ForEach(SyncFrequency.allCases) { freq in
+                            Text(freq.displayName).tag(freq)
+                        }
+                    }
+
+                    if schedule.frequency == .hourly {
+                        LabeledContent("Interval") {
+                            HStack(spacing: 6) {
+                                Text("Every \(schedule.intervalHours) \(schedule.intervalHours == 1 ? "hour" : "hours")")
+                                    .monospacedDigit()
+                                Stepper(
+                                    "",
+                                    value: Binding(
+                                        get: { schedule.intervalHours },
+                                        set: { newVal in
+                                            var s = instance.schedule ?? ScheduleConfig()
+                                            s.intervalHours = newVal
+                                            instance.schedule = s
+                                            appState.seedScheduleAfterEdit(for: instance)
+                                            appState.saveConfig()
+                                        }
+                                    ),
+                                    in: 1...24
+                                )
+                                .labelsHidden()
+                            }
+                        }
+                    } else if schedule.frequency == .oncePerDay {
+                        DatePicker(
+                            "Allowed From",
+                            selection: scheduleTimeBinding(
+                                hour: \.windowStartHour,
+                                minute: \.windowStartMinute
+                            ),
+                            displayedComponents: .hourAndMinute
+                        )
+
+                        DatePicker(
+                            "Allowed Until",
+                            selection: scheduleTimeBinding(
+                                hour: \.windowEndHour,
+                                minute: \.windowEndMinute
+                            ),
+                            displayedComponents: .hourAndMinute
+                        )
+
+                        Text(
+                            schedule.isAllDayWindow
+                                ? "Syncs at the first chance each day (launch, wake, or midnight) and retries every hour until one succeeds. Set different times to limit when syncing is allowed."
+                                : "Syncs at the first chance inside this window each day and retries every hour until one succeeds. A manual sync inside the window also counts."
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    } else {
+                        DatePicker(
+                            "Sync Time",
+                            selection: scheduleTimeBinding(
+                                hour: \.hour,
+                                minute: \.minute
+                            ),
+                            displayedComponents: .hourAndMinute
+                        )
+
+                        if schedule.frequency == .weekly {
+                            LabeledContent("Days") {
+                                WeekdayPicker(
+                                    selectedWeekdays: Binding(
+                                        get: { Set(schedule.weekdays) },
+                                        set: { newSet in
+                                            var s = instance.schedule ?? ScheduleConfig()
+                                            let sorted = Array(newSet).sorted()
+                                            s.weekdays = sorted.isEmpty ? [Calendar.current.component(.weekday, from: Date())] : sorted
+                                            instance.schedule = s
+                                            appState.seedScheduleAfterEdit(for: instance)
+                                            appState.saveConfig()
+                                        }
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    if let next = appState.nextScheduledSyncDate(for: instance) {
+                        LabeledContent("Next Scheduled Sync") {
+                            Text(next.formatted(date: .abbreviated, time: .shortened))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .onAppear(perform: syncLocalFields)
@@ -657,30 +856,6 @@ private struct InstanceEditorView: View {
 private struct ScheduleAndPermissionsTab: View {
     @Bindable var appState: AppState
 
-    /// Binds a time-only DatePicker to an hour/minute pair on the schedule config.
-    private func scheduleTimeBinding(
-        hour hourPath: WritableKeyPath<ScheduleConfig, Int>,
-        minute minutePath: WritableKeyPath<ScheduleConfig, Int>
-    ) -> Binding<Date> {
-        Binding(
-            get: {
-                let schedule = appState.config.schedule ?? ScheduleConfig()
-                var comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
-                comps.hour = schedule[keyPath: hourPath]
-                comps.minute = schedule[keyPath: minutePath]
-                return Calendar.current.date(from: comps) ?? Date()
-            },
-            set: { date in
-                var s = appState.config.schedule ?? ScheduleConfig()
-                s[keyPath: hourPath] = Calendar.current.component(.hour, from: date)
-                s[keyPath: minutePath] = Calendar.current.component(.minute, from: date)
-                appState.config.schedule = s
-                appState.seedScheduleAfterEdit()
-                appState.saveConfig()
-            }
-        )
-    }
-
     var body: some View {
         Form {
             Section("Permissions") {
@@ -719,7 +894,7 @@ private struct ScheduleAndPermissionsTab: View {
                 }
             }
 
-            Section("Startup & Sync Schedule") {
+            Section("Startup") {
                 Toggle(
                     "Launch at Login",
                     isOn: Binding(
@@ -727,133 +902,9 @@ private struct ScheduleAndPermissionsTab: View {
                         set: { appState.setLaunchAtLogin($0) }
                     )
                 )
-
-                Toggle(
-                    "Enable Scheduled Sync",
-                    isOn: Binding(
-                        get: { appState.config.schedule?.enabled ?? false },
-                        set: { enabled in
-                            var s = appState.config.schedule ?? ScheduleConfig()
-                            s.enabled = enabled
-                            appState.config.schedule = s
-                            if enabled {
-                                appState.seedScheduleAfterEdit()
-                            }
-                            appState.saveConfig()
-                        }
-                    )
-                )
-
-                if appState.config.schedule?.enabled == true {
-                    let schedule = appState.config.schedule ?? ScheduleConfig()
-
-                    Picker(
-                        "Frequency",
-                        selection: Binding(
-                            get: { schedule.frequency },
-                            set: { newFreq in
-                                var s = appState.config.schedule ?? ScheduleConfig()
-                                s.frequency = newFreq
-                                appState.config.schedule = s
-                                appState.seedScheduleAfterEdit()
-                                appState.saveConfig()
-                            }
-                        )
-                    ) {
-                        ForEach(SyncFrequency.allCases) { freq in
-                            Text(freq.displayName).tag(freq)
-                        }
-                    }
-
-                    if schedule.frequency == .hourly {
-                        Stepper(
-                            "Every \(schedule.intervalHours) \(schedule.intervalHours == 1 ? "hour" : "hours")",
-                            value: Binding(
-                                get: { schedule.intervalHours },
-                                set: { newVal in
-                                    var s = appState.config.schedule ?? ScheduleConfig()
-                                    s.intervalHours = newVal
-                                    appState.config.schedule = s
-                                    appState.seedScheduleAfterEdit()
-                                    appState.saveConfig()
-                                }
-                            ),
-                            in: 1...24
-                        )
-                    } else if schedule.frequency == .oncePerDay {
-                        DatePicker(
-                            "Allowed From",
-                            selection: scheduleTimeBinding(
-                                hour: \.windowStartHour,
-                                minute: \.windowStartMinute
-                            ),
-                            displayedComponents: .hourAndMinute
-                        )
-
-                        DatePicker(
-                            "Allowed Until",
-                            selection: scheduleTimeBinding(
-                                hour: \.windowEndHour,
-                                minute: \.windowEndMinute
-                            ),
-                            displayedComponents: .hourAndMinute
-                        )
-
-                        Text(
-                            schedule.isAllDayWindow
-                                ? "Syncs at the first chance each day (launch, wake, or midnight) and retries every hour until one succeeds. Set different times to limit when syncing is allowed."
-                                : "Syncs at the first chance inside this window each day and retries every hour until one succeeds. A manual sync inside the window also counts."
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    } else {
-                        DatePicker(
-                            "Sync Time",
-                            selection: Binding(
-                                get: {
-                                    var comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
-                                    comps.hour = schedule.hour
-                                    comps.minute = schedule.minute
-                                    return Calendar.current.date(from: comps) ?? Date()
-                                },
-                                set: { date in
-                                    var s = appState.config.schedule ?? ScheduleConfig()
-                                    s.hour = Calendar.current.component(.hour, from: date)
-                                    s.minute = Calendar.current.component(.minute, from: date)
-                                    appState.config.schedule = s
-                                    appState.seedScheduleAfterEdit()
-                                    appState.saveConfig()
-                                }
-                            ),
-                            displayedComponents: .hourAndMinute
-                        )
-
-                        if schedule.frequency == .weekly {
-                            LabeledContent("Days") {
-                                WeekdayPicker(
-                                    selectedWeekdays: Binding(
-                                        get: { Set(schedule.weekdays) },
-                                        set: { newSet in
-                                            var s = appState.config.schedule ?? ScheduleConfig()
-                                            let sorted = Array(newSet).sorted()
-                                            s.weekdays = sorted.isEmpty ? [Calendar.current.component(.weekday, from: Date())] : sorted
-                                            appState.config.schedule = s
-                                            appState.seedScheduleAfterEdit()
-                                            appState.saveConfig()
-                                        }
-                                    )
-                                )
-                            }
-                        }
-                    }
-
-                    if let next = appState.nextScheduledSyncDate {
-                        LabeledContent("Next Scheduled Sync") {
-                            Text(next.formatted(date: .abbreviated, time: .shortened))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                Text("Sync schedules are configured per instance in the Instances tab.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Updates") {

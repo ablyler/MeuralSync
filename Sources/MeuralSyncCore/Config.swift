@@ -365,6 +365,20 @@ public enum PhotoSelectionMode: String, Codable, Sendable, CaseIterable, Identif
     }
 }
 
+public struct InstanceValidationIssue: Sendable, Equatable, Identifiable {
+    public let id: String
+    /// Short summary suitable for compact badges or menu bar rows (e.g. "Pick orientation").
+    public let shortLabel: String
+    /// Full explanation suitable for Settings validation banners.
+    public let detail: String
+
+    public init(id: String, shortLabel: String, detail: String) {
+        self.id = id
+        self.shortLabel = shortLabel
+        self.detail = detail
+    }
+}
+
 public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID
 
@@ -396,6 +410,8 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
     public var captionPersonAliases: [String: String]
     public var maxConsecutiveUploadFailures: Int
     public var uploadIntervalSeconds: Double
+    /// Independent per-instance sync schedule.
+    public var schedule: ScheduleConfig?
 
     /// Stable key for Keychain & sync state storage.
     public var storageKey: String { id.uuidString }
@@ -425,6 +441,7 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
         case captionPersonAliases = "caption_person_aliases"
         case maxConsecutiveUploadFailures = "max_consecutive_upload_failures"
         case uploadIntervalSeconds = "upload_interval_seconds"
+        case schedule
     }
 
     public init(
@@ -451,7 +468,8 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
         captionLocationAliases: [String: String] = [:],
         captionPersonAliases: [String: String] = [:],
         maxConsecutiveUploadFailures: Int = 3,
-        uploadIntervalSeconds: Double = 10
+        uploadIntervalSeconds: Double = 10,
+        schedule: ScheduleConfig? = nil
     ) {
         self.id = id
         self.name = name
@@ -477,6 +495,7 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
         self.captionPersonAliases = captionPersonAliases
         self.maxConsecutiveUploadFailures = max(1, min(50, maxConsecutiveUploadFailures))
         self.uploadIntervalSeconds = max(0, min(300, uploadIntervalSeconds))
+        self.schedule = schedule
     }
 
     public init(from decoder: Decoder) throws {
@@ -512,6 +531,82 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
         self.maxConsecutiveUploadFailures = max(1, min(50, rawMaxFailures))
         let rawInterval = try container.decodeIfPresent(Double.self, forKey: .uploadIntervalSeconds) ?? 10
         self.uploadIntervalSeconds = rawInterval.isFinite ? max(0, min(300, rawInterval)) : 10
+        self.schedule = try container.decodeIfPresent(ScheduleConfig.self, forKey: .schedule)
+    }
+
+    /// Returns all blocking configuration issues that must be resolved before this instance can sync.
+    public func validationIssues(hasCredentials: Bool) -> [InstanceValidationIssue] {
+        var issues: [InstanceValidationIssue] = []
+
+        if !hasCredentials {
+            issues.append(
+                InstanceValidationIssue(
+                    id: "credentials",
+                    shortLabel: "Add Meural login",
+                    detail: "Meural email and password must be saved in Keychain."
+                )
+            )
+        }
+
+        let hasLinkedDevice = sendToDevices && deviceId != nil
+        if sendToDevices && deviceId == nil {
+            issues.append(
+                InstanceValidationIssue(
+                    id: "device",
+                    shortLabel: "Pick a frame",
+                    detail: "Select a Target Meural Frame or disable Push & Switch Devices After Sync."
+                )
+            )
+        }
+
+        if !hasLinkedDevice && frameOrientation == .auto {
+            issues.append(
+                InstanceValidationIssue(
+                    id: "orientation",
+                    shortLabel: "Pick orientation",
+                    detail: "Choose Portrait or Landscape when no Meural frame is selected."
+                )
+            )
+        }
+
+        switch gallerySyncMode {
+        case .createAndDelete:
+            if MeuralClient.galleryTemplateRegex(for: destinationAlbumName) == nil {
+                issues.append(
+                    InstanceValidationIssue(
+                        id: "gallery_template",
+                        shortLabel: "Fix gallery template",
+                        detail: "Gallery Name Template needs at least 3 static characters so old galleries can be identified safely."
+                    )
+                )
+            }
+        case .updateExisting:
+            if targetGalleryId == nil {
+                issues.append(
+                    InstanceValidationIssue(
+                        id: "target_gallery",
+                        shortLabel: "Pick a gallery",
+                        detail: "Select a Target Meural Gallery to update."
+                    )
+                )
+            }
+        }
+
+        if photoSelectionMode == .album {
+            let hasID = !(sourceAlbumIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let hasName = !(sourceAlbumName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            if !hasID && !hasName {
+                issues.append(
+                    InstanceValidationIssue(
+                        id: "source_album",
+                        shortLabel: "Pick a Photos album",
+                        detail: "Select an Apple Photos album to sync from."
+                    )
+                )
+            }
+        }
+
+        return issues
     }
 
     /// Computes how many slots to reserve for "On This Day" photos.
