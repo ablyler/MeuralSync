@@ -20,9 +20,24 @@ struct MenuBarView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if let updateVer = appState.updater.availableUpdateVersion, appState.updater.isConfigured {
+                    Button {
+                        appState.updater.checkForUpdates()
+                    } label: {
+                        Label("v\(updateVer)", systemImage: "arrow.down.circle.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .disabled(!appState.updater.canCheckForUpdates)
+                    .help("MeuralSync \(updateVer) is available — click to review and install")
+                }
                 Menu {
                     if appState.updater.isConfigured {
-                        Button("Check for Updates…") {
+                        Button(
+                            appState.updater.availableUpdateVersion.map { "Install Update v\($0)…" }
+                                ?? "Check for Updates…"
+                        ) {
                             appState.updater.checkForUpdates()
                         }
                         .disabled(!appState.updater.canCheckForUpdates)
@@ -262,6 +277,16 @@ struct MenuBarView: View {
                             .font(.caption)
                             .foregroundStyle(.red)
                             .lineLimit(2)
+                    } else if let pending = pendingPush {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                            Text("Push failed for '\(pending.push.galleryName)'")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .lineLimit(1)
+                        }
                     } else {
                         Text(idleSubtitle(for: instance, record: record))
                             .font(.caption)
@@ -298,17 +323,44 @@ struct MenuBarView: View {
                         Button {
                             appState.startSync(instance: instance)
                         } label: {
-                            Image(systemName: "arrow.clockwise")
+                            Image(systemName: "play.fill")
                         }
                         .controlSize(.small)
                         .disabled(!appState.canSync(instance))
-                        .help("Retry sync for \(instance.name)")
+                        .help("Sync \(instance.name) now")
+                    }
+                } else if let pending = pendingPush {
+                    if isRetryingPush {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Menu("Retry") {
+                            Button {
+                                appState.startSync(instance: instance)
+                            } label: {
+                                Label("Run Full Sync", systemImage: "play.fill")
+                            }
+                            .disabled(!appState.canSync(instance))
+
+                            Button {
+                                appState.clearPendingDevicePush(for: instance)
+                            } label: {
+                                Label("Dismiss Failed Push", systemImage: "xmark.circle")
+                            }
+                        } primaryAction: {
+                            appState.retryDevicePush(for: instance)
+                        }
+                        .menuStyle(.button)
+                        .controlSize(.small)
+                        .fixedSize()
+                        .disabled(isRunning || appState.isMutatingGalleries)
+                        .help("Retry sending '\(pending.push.galleryName)' to frame")
                     }
                 } else {
                     Button {
                         appState.startSync(instance: instance)
                     } label: {
-                        Image(systemName: "arrow.clockwise")
+                        Image(systemName: "play.fill")
                     }
                     .controlSize(.small)
                     .disabled(!appState.canSync(instance))
@@ -319,37 +371,6 @@ struct MenuBarView: View {
             if isRunning, let progress, progress.total > 0 {
                 ProgressView(value: progress.fractionCompleted)
                     .progressViewStyle(.linear)
-            }
-
-            if let pending = pendingPush {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                    Text("Push failed for '\(pending.push.galleryName)'")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                        .lineLimit(1)
-                    Spacer()
-                    if isRetryingPush {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Button("Retry") {
-                            appState.retryDevicePush(for: instance)
-                        }
-                        .controlSize(.mini)
-                        .disabled(isRunning || appState.isMutatingGalleries)
-                    }
-                    Button {
-                        appState.clearPendingDevicePush(for: instance)
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Dismiss failed push")
-                }
             }
         }
         .padding(.horizontal, 10)

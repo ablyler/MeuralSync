@@ -2,6 +2,11 @@
 
 All notable changes to **MeuralSync** are documented in this file.
 
+## v1.0.28
+
+- Changed the per-instance sync button in the menu bar to a Play (`▶`) button, and replaced it with a compact split **Retry ▾** button (with **Run Full Sync** and **Dismiss Failed Push** in the menu) whenever a frame push fails, keeping every card a clean 2 lines.
+- Added a header **Update Available** pill (`↓ vX.Y.Z`) in the menu bar popover powered by Sparkle gentle update reminders whenever a newer release is detected.
+
 ## v1.0.27
 
 - Automatically recovers from `"Your Canvas is out of space"` errors during sync, menu bar **Retry**, and **Send to Frame** by removing older MeuralSync-owned galleries from the Canvas (preserving user-created galleries) and retrying the push.
