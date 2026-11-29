@@ -15,8 +15,6 @@ public enum SyncFrequency: String, Codable, Sendable, CaseIterable, Identifiable
     case hourly
     case daily
     case weekly
-    /// Sync at the first opportunity inside each day's allowed window and retry hourly until one succeeds.
-    case oncePerDay = "once_per_day"
 
     public var id: String { rawValue }
 
@@ -25,7 +23,22 @@ public enum SyncFrequency: String, Codable, Sendable, CaseIterable, Identifiable
         case .hourly: return "Every N Hours"
         case .daily: return "Daily"
         case .weekly: return "Weekly"
-        case .oncePerDay: return "Once a Day (Retry Until Synced)"
+        }
+    }
+}
+
+public enum DailyTiming: String, Codable, Sendable, CaseIterable, Identifiable {
+    case anytime
+    case atTime = "at_time"
+    case window
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .anytime: return "Anytime"
+        case .atTime: return "At Time"
+        case .window: return "Window"
         }
     }
 }
@@ -35,22 +48,26 @@ public struct ScheduleConfig: Codable, Sendable, Equatable {
     public var frequency: SyncFrequency
     /// Used when `frequency == .hourly` (1...24).
     public var intervalHours: Int
-    /// Used when `frequency == .daily` or `.weekly` (0...23).
+    /// Used when `frequency == .daily` (`dailyTiming == .atTime`) or `.weekly` (0...23).
     public var hour: Int
-    /// Used when `frequency == .daily` or `.weekly` (0...59).
+    /// Used when `frequency == .daily` (`dailyTiming == .atTime`) or `.weekly` (0...59).
     public var minute: Int
     /// Calendar weekday numbers (1 = Sunday ... 7 = Saturday), used when `frequency == .weekly`.
     public var weekdays: [Int]
-    /// Start of the allowed sync window, used when `frequency == .oncePerDay` (0...23 / 0...59).
+    /// How daily sync timing is triggered (`anytime`, `atTime`, or `window`).
+    public var dailyTiming: DailyTiming
+    /// When true on `.daily`, failed syncs retry hourly until one succeeds (or the window closes), and manual syncs count for the day.
+    public var retryUntilSynced: Bool
+    /// Start of the allowed sync window, used when `frequency == .daily` and `dailyTiming == .window` (0...23 / 0...59).
     public var windowStartHour: Int
     public var windowStartMinute: Int
-    /// End of the allowed sync window (exclusive), used when `frequency == .oncePerDay`.
+    /// End of the allowed sync window (exclusive), used when `frequency == .daily` and `dailyTiming == .window`.
     /// An end earlier than the start wraps past midnight; an end equal to the start allows the whole day.
     public var windowEndHour: Int
     public var windowEndMinute: Int
 
-    /// Fixed wait between failed attempts when `frequency == .oncePerDay`.
-    public static let oncePerDayRetryInterval: TimeInterval = 3600
+    /// Fixed wait between failed attempts when `retryUntilSynced` is enabled on `.daily`.
+    public static let hourlyRetryInterval: TimeInterval = 3600
 
     public init(
         enabled: Bool = true,
@@ -59,9 +76,11 @@ public struct ScheduleConfig: Codable, Sendable, Equatable {
         hour: Int = 12,
         minute: Int = 0,
         weekdays: [Int] = [1, 2, 3, 4, 5, 6, 7],
-        windowStartHour: Int = 0,
+        dailyTiming: DailyTiming = .atTime,
+        retryUntilSynced: Bool = true,
+        windowStartHour: Int = 8,
         windowStartMinute: Int = 0,
-        windowEndHour: Int = 0,
+        windowEndHour: Int = 22,
         windowEndMinute: Int = 0
     ) {
         self.enabled = enabled
@@ -70,6 +89,8 @@ public struct ScheduleConfig: Codable, Sendable, Equatable {
         self.hour = max(0, min(23, hour))
         self.minute = max(0, min(59, minute))
         self.weekdays = weekdays.isEmpty ? [1, 2, 3, 4, 5, 6, 7] : Array(Set(weekdays)).sorted()
+        self.dailyTiming = dailyTiming
+        self.retryUntilSynced = retryUntilSynced
         self.windowStartHour = max(0, min(23, windowStartHour))
         self.windowStartMinute = max(0, min(59, windowStartMinute))
         self.windowEndHour = max(0, min(23, windowEndHour))
@@ -79,26 +100,61 @@ public struct ScheduleConfig: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
-        self.frequency = try container.decodeIfPresent(SyncFrequency.self, forKey: .frequency) ?? .daily
+
+        let rawFreq = try container.decodeIfPresent(String.self, forKey: .frequency) ?? SyncFrequency.daily.rawValue
+        let wasLegacyOncePerDay = (rawFreq == "once_per_day")
+        self.frequency = wasLegacyOncePerDay ? .daily : (SyncFrequency(rawValue: rawFreq) ?? .daily)
+
         self.intervalHours = max(1, min(24, try container.decodeIfPresent(Int.self, forKey: .intervalHours) ?? 6))
         self.hour = max(0, min(23, try container.decodeIfPresent(Int.self, forKey: .hour) ?? 12))
         self.minute = max(0, min(59, try container.decodeIfPresent(Int.self, forKey: .minute) ?? 0))
         let decodedDays = try container.decodeIfPresent([Int].self, forKey: .weekdays) ?? [1, 2, 3, 4, 5, 6, 7]
         self.weekdays = decodedDays.isEmpty ? [1, 2, 3, 4, 5, 6, 7] : Array(Set(decodedDays)).sorted()
-        self.windowStartHour = max(0, min(23, try container.decodeIfPresent(Int.self, forKey: .windowStartHour) ?? 0))
+        self.windowStartHour = max(0, min(23, try container.decodeIfPresent(Int.self, forKey: .windowStartHour) ?? (wasLegacyOncePerDay ? 0 : 8)))
         self.windowStartMinute = max(0, min(59, try container.decodeIfPresent(Int.self, forKey: .windowStartMinute) ?? 0))
-        self.windowEndHour = max(0, min(23, try container.decodeIfPresent(Int.self, forKey: .windowEndHour) ?? 0))
+        self.windowEndHour = max(0, min(23, try container.decodeIfPresent(Int.self, forKey: .windowEndHour) ?? (wasLegacyOncePerDay ? 0 : 22)))
         self.windowEndMinute = max(0, min(59, try container.decodeIfPresent(Int.self, forKey: .windowEndMinute) ?? 0))
+
+        if let decodedTiming = try container.decodeIfPresent(DailyTiming.self, forKey: .dailyTiming) {
+            self.dailyTiming = decodedTiming
+        } else if wasLegacyOncePerDay {
+            let isAllDay = self.windowStartHour == self.windowEndHour && self.windowStartMinute == self.windowEndMinute
+            self.dailyTiming = isAllDay ? .anytime : .window
+        } else {
+            self.dailyTiming = .atTime
+        }
+
+        if let decodedRetry = try container.decodeIfPresent(Bool.self, forKey: .retryUntilSynced) {
+            self.retryUntilSynced = decodedRetry
+        } else {
+            self.retryUntilSynced = wasLegacyOncePerDay
+        }
     }
 
     /// True when the window start equals its end, meaning syncing is allowed at any time of day.
     public var isAllDayWindow: Bool {
-        windowStartHour == windowEndHour && windowStartMinute == windowEndMinute
+        if frequency == .daily && dailyTiming == .anytime {
+            return true
+        }
+        return windowStartHour == windowEndHour && windowStartMinute == windowEndMinute
+    }
+
+    /// True when `dailyTiming == .window` and the end time is strictly earlier than the start time (wraps past midnight).
+    public var isOvernightWindow: Bool {
+        guard frequency == .daily && dailyTiming == .window else { return false }
+        let startMins = windowStartHour * 60 + windowStartMinute
+        let endMins = windowEndHour * 60 + windowEndMinute
+        return endMins < startMins
     }
 
     /// The allowed sync window that contains `date`, if any. Windows that wrap past midnight
     /// belong to the day they start on.
     public func syncWindow(containing date: Date, calendar: Calendar = .current) -> DateInterval? {
+        if frequency == .daily && dailyTiming == .anytime {
+            let start = calendar.startOfDay(for: date)
+            guard let end = calendar.date(byAdding: .day, value: 1, to: start) else { return nil }
+            return DateInterval(start: start, end: end)
+        }
         guard let todayStart = windowStart(onDayOf: date, calendar: calendar) else { return nil }
         for dayOffset in [0, -1] {
             guard let start = calendar.date(byAdding: .day, value: dayOffset, to: todayStart),
@@ -120,7 +176,7 @@ public struct ScheduleConfig: Codable, Sendable, Equatable {
     }
 
     private func windowEnd(forStart start: Date, calendar: Calendar) -> Date? {
-        if isAllDayWindow {
+        if windowStartHour == windowEndHour && windowStartMinute == windowEndMinute {
             return calendar.date(byAdding: .day, value: 1, to: start)
         }
         var comps = calendar.dateComponents([.year, .month, .day], from: start)
@@ -149,15 +205,36 @@ public struct ScheduleConfig: Codable, Sendable, Equatable {
             return referenceDate.addingTimeInterval(interval)
 
         case .daily:
-            var comps = calendar.dateComponents([.year, .month, .day], from: referenceDate)
-            comps.hour = hour
-            comps.minute = minute
-            comps.second = 0
-            guard let todayCandidate = calendar.date(from: comps) else { return nil }
-            if todayCandidate > referenceDate {
-                return todayCandidate
+            switch dailyTiming {
+            case .atTime:
+                var comps = calendar.dateComponents([.year, .month, .day], from: referenceDate)
+                comps.hour = hour
+                comps.minute = minute
+                comps.second = 0
+                guard let todayCandidate = calendar.date(from: comps) else { return nil }
+                if todayCandidate > referenceDate {
+                    return todayCandidate
+                }
+                return calendar.date(byAdding: .day, value: 1, to: todayCandidate)
+
+            case .anytime:
+                let startOfToday = calendar.startOfDay(for: referenceDate)
+                if lastRun.map({ $0 < startOfToday }) ?? true {
+                    return referenceDate
+                }
+                return calendar.date(byAdding: .day, value: 1, to: startOfToday)
+
+            case .window:
+                if let window = syncWindow(containing: referenceDate, calendar: calendar),
+                   lastRun.map({ $0 < window.start }) ?? true {
+                    return referenceDate
+                }
+                guard let todayStart = windowStart(onDayOf: referenceDate, calendar: calendar) else { return nil }
+                if todayStart > referenceDate {
+                    return todayStart
+                }
+                return calendar.date(byAdding: .day, value: 1, to: todayStart)
             }
-            return calendar.date(byAdding: .day, value: 1, to: todayCandidate)
 
         case .weekly:
             let validDays = Set(weekdays.filter { (1...7).contains($0) })
@@ -178,17 +255,6 @@ public struct ScheduleConfig: Codable, Sendable, Equatable {
                 }
             }
             return nil
-
-        case .oncePerDay:
-            if let window = syncWindow(containing: referenceDate, calendar: calendar),
-               lastRun.map({ $0 < window.start }) ?? true {
-                return referenceDate
-            }
-            guard let todayStart = windowStart(onDayOf: referenceDate, calendar: calendar) else { return nil }
-            if todayStart > referenceDate {
-                return todayStart
-            }
-            return calendar.date(byAdding: .day, value: 1, to: todayStart)
         }
     }
 
@@ -206,20 +272,36 @@ public struct ScheduleConfig: Codable, Sendable, Equatable {
             let interval = TimeInterval(max(1, intervalHours) * 3600)
             return now.timeIntervalSince(lastRun) >= interval
 
-        case .oncePerDay:
-            // Due whenever we are inside an allowed window that has not had a successful sync yet.
-            guard let window = syncWindow(containing: now, calendar: calendar) else { return false }
-            guard let lastRun else { return true }
-            return lastRun < window.start
+        case .daily:
+            switch dailyTiming {
+            case .anytime, .window:
+                guard let window = syncWindow(containing: now, calendar: calendar) else { return false }
+                guard let lastRun else { return true }
+                return lastRun < window.start
 
-        case .daily, .weekly:
-            let validDays: Set<Int>
-            if frequency == .weekly {
-                validDays = Set(weekdays.filter { (1...7).contains($0) })
-                guard !validDays.isEmpty else { return false }
-            } else {
-                validDays = Set(1...7)
+            case .atTime:
+                var comps = calendar.dateComponents([.year, .month, .day], from: now)
+                comps.hour = hour
+                comps.minute = minute
+                comps.second = 0
+                guard let todaySlot = calendar.date(from: comps) else { return false }
+
+                guard let lastRun else {
+                    return now >= todaySlot
+                }
+                for offset in 0...7 {
+                    guard let candidate = calendar.date(byAdding: .day, value: -offset, to: todaySlot) else {
+                        continue
+                    }
+                    guard candidate <= now else { continue }
+                    return lastRun < candidate
+                }
+                return false
             }
+
+        case .weekly:
+            let validDays = Set(weekdays.filter { (1...7).contains($0) })
+            guard !validDays.isEmpty else { return false }
 
             var comps = calendar.dateComponents([.year, .month, .day], from: now)
             comps.hour = hour
@@ -227,14 +309,11 @@ public struct ScheduleConfig: Codable, Sendable, Equatable {
             comps.second = 0
             guard let todaySlot = calendar.date(from: comps) else { return false }
 
-            // When no previous run is recorded, only trigger once today's scheduled time is reached on a valid day.
             guard let lastRun else {
                 let todayWeekday = calendar.component(.weekday, from: now)
                 return validDays.contains(todayWeekday) && now >= todaySlot
             }
 
-            // Catch up across missed days (e.g. Mac asleep overnight or over a weekend):
-            // find the most recent scheduled slot <= now within the past 7 days.
             for offset in 0...7 {
                 guard let candidate = calendar.date(byAdding: .day, value: -offset, to: todaySlot) else {
                     continue

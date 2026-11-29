@@ -2,6 +2,11 @@
 
 All notable changes to **MeuralSync** are documented in this file.
 
+## v1.0.25
+
+- Unified **Daily** and **Once a Day (Retry Until Synced)** into a single **Daily** schedule frequency with a 3-way **Timing** control (**Anytime** | **At Time** | **Window**), inline **Allowed Hours** range with an automatic `next day` badge for overnight windows, and automatic smart retries (`5 min → 15 min → hourly`) until a sync succeeds or the window closes.
+- Seamlessly migrates any previously saved `once_per_day` schedules on load.
+
 ## v1.0.24
 
 - Redesigned the menu bar popover with per-instance status cards showing live sync progress, last-synced time & photo count, per-frame **Sync / Cancel** buttons, inline **Retry** for failed frame pushes, and **Fix** buttons that jump straight to incomplete settings.

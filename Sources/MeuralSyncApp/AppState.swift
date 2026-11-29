@@ -154,9 +154,14 @@ final class AppState {
         let lastRun = scheduleLastRun(for: instance, schedule: schedule)
         guard let next = schedule.nextRunDate(after: now, lastRun: lastRun) else { return nil }
 
-        // Reflect the pending hourly retry instead of showing "now" while backing off.
-        if schedule.frequency == .oncePerDay, let lastFailure = instanceLastScheduledFailureDate[instance.id] {
-            let retryAt = lastFailure.addingTimeInterval(ScheduleConfig.oncePerDayRetryInterval)
+        // Reflect the pending retry backoff (5m -> 15m -> hourly) instead of showing "now".
+        if schedule.frequency == .daily,
+           let lastFailure = instanceLastScheduledFailureDate[instance.id],
+           let failures = instanceConsecutiveScheduledFailures[instance.id],
+           failures > 0
+        {
+            let retryDelay = Self.dailyRetryDelay(attempt: failures)
+            let retryAt = lastFailure.addingTimeInterval(retryDelay)
             if next < retryAt {
                 return schedule.isDue(at: retryAt, lastRun: lastRun)
                     ? retryAt
@@ -179,11 +184,11 @@ final class AppState {
             .min(by: { $0.1 < $1.1 })
     }
 
-    /// Once-a-day schedules count any successful sync (manual or scheduled) toward the day's window;
+    /// Daily schedules count any successful sync (manual or scheduled) toward the day's window;
     /// other frequencies track the last scheduled run slot.
     private func scheduleLastRun(for instance: InstanceConfig, schedule: ScheduleConfig) -> Date? {
         let record = syncStateStore.syncRecord(for: instance.storageKey)
-        return schedule.frequency == .oncePerDay ? record.lastSyncDate : record.lastScheduledRunDate
+        return schedule.frequency == .daily ? record.lastSyncDate : record.lastScheduledRunDate
     }
 
     static var configFileURL: URL {
@@ -729,13 +734,23 @@ final class AppState {
         syncStateVersion += 1
     }
 
+    /// Unified Daily retry progression: 5 min -> 15 min -> hourly until synced or window closes.
+    private static func dailyRetryDelay(attempt: Int) -> TimeInterval {
+        switch attempt {
+        case ...1: return 5 * 60
+        case 2: return 15 * 60
+        default: return ScheduleConfig.hourlyRetryInterval
+        }
+    }
+
     private func handleCancellation(for instance: InstanceConfig, isScheduled: Bool) {
-        if isScheduled, instance.schedule?.frequency == .oncePerDay {
-            // Once-a-day schedules must still sync today, so treat a cancel as a failed attempt and retry in an hour.
+        if isScheduled, instance.schedule?.frequency == .daily {
+            // Daily schedules must still sync today, so treat a cancel as a failed attempt and retry.
             let count = (instanceConsecutiveScheduledFailures[instance.id] ?? 0) + 1
             instanceConsecutiveScheduledFailures[instance.id] = count
             instanceLastScheduledFailureDate[instance.id] = Date()
-            appendLog("[\(instance.name)] Sync cancelled. Scheduled sync will retry in 1 hour.")
+            let mins = Int(Self.dailyRetryDelay(attempt: count) / 60)
+            appendLog("[\(instance.name)] Sync cancelled. Scheduled sync will retry in \(mins) min.")
             return
         }
         if isScheduled {
@@ -752,12 +767,22 @@ final class AppState {
     private func handleScheduledFailure(_ error: Error, for instance: InstanceConfig) {
         let now = Date()
         let instanceID = instance.id
-        if instance.schedule?.frequency == .oncePerDay {
-            // Mirror the launchd job this replaces: keep retrying hourly until a sync succeeds in today's window.
+        if instance.schedule?.frequency == .daily {
+            if Self.isNonRetryableScheduledError(error) {
+                var record = syncStateStore.syncRecord(for: instance.storageKey)
+                record.lastScheduledRunDate = now
+                syncStateStore.setSyncRecord(record, for: instance.storageKey)
+                instanceConsecutiveScheduledFailures[instanceID] = 0
+                instanceLastScheduledFailureDate[instanceID] = nil
+                appendLog("[\(instance.name)] Scheduled sync paused until next day due to a configuration or auth error.")
+                return
+            }
+            // Unified Daily smart retry: 5m -> 15m -> hourly until one succeeds or the window closes.
             let count = (instanceConsecutiveScheduledFailures[instanceID] ?? 0) + 1
             instanceConsecutiveScheduledFailures[instanceID] = count
             instanceLastScheduledFailureDate[instanceID] = now
-            appendLog("[\(instance.name)] Scheduled sync will retry in 1 hour (attempt \(count) failed).")
+            let mins = Int(Self.dailyRetryDelay(attempt: count) / 60)
+            appendLog("[\(instance.name)] Scheduled sync will retry in \(mins) min (attempt \(count) failed).")
             return
         }
         if Self.isNonRetryableScheduledError(error) {
@@ -841,14 +866,14 @@ final class AppState {
                   canSync(instance)
             else { continue }
 
-            // Once-a-day schedules retry hourly without a cap. Other frequencies use exponential
-            // backoff between transient retries: 5 min, 15 min (capped at 3 attempts per slot).
+            // Daily schedules retry with 5m -> 15m -> hourly progression until synced or window closes.
+            // Other frequencies use exponential backoff: 5m, 15m (capped at 3 attempts per slot).
             if let lastFailure = instanceLastScheduledFailureDate[instance.id],
                let failures = instanceConsecutiveScheduledFailures[instance.id],
                failures > 0
             {
-                let backoffSeconds = schedule.frequency == .oncePerDay
-                    ? ScheduleConfig.oncePerDayRetryInterval
+                let backoffSeconds = schedule.frequency == .daily
+                    ? Self.dailyRetryDelay(attempt: failures)
                     : 300.0 * pow(3.0, Double(failures - 1))
                 if now.timeIntervalSince(lastFailure) < backoffSeconds {
                     continue

@@ -683,32 +683,80 @@ private struct InstanceEditorView: View {
                                 .labelsHidden()
                             }
                         }
-                    } else if schedule.frequency == .oncePerDay {
-                        DatePicker(
-                            "Allowed From",
-                            selection: scheduleTimeBinding(
-                                hour: \.windowStartHour,
-                                minute: \.windowStartMinute
-                            ),
-                            displayedComponents: .hourAndMinute
-                        )
+                    } else if schedule.frequency == .daily {
+                        LabeledContent("Timing") {
+                            Picker(
+                                "Timing",
+                                selection: Binding(
+                                    get: { schedule.dailyTiming },
+                                    set: { newTiming in
+                                        var s = instance.schedule ?? ScheduleConfig()
+                                        s.dailyTiming = newTiming
+                                        instance.schedule = s
+                                        appState.seedScheduleAfterEdit(for: instance)
+                                        appState.saveConfig()
+                                    }
+                                )
+                            ) {
+                                ForEach(DailyTiming.allCases) { timing in
+                                    Text(timing.displayName).tag(timing)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .fixedSize()
+                        }
 
-                        DatePicker(
-                            "Allowed Until",
-                            selection: scheduleTimeBinding(
-                                hour: \.windowEndHour,
-                                minute: \.windowEndMinute
-                            ),
-                            displayedComponents: .hourAndMinute
-                        )
+                        if schedule.dailyTiming == .atTime {
+                            DatePicker(
+                                "Sync Time",
+                                selection: scheduleTimeBinding(
+                                    hour: \.hour,
+                                    minute: \.minute
+                                ),
+                                displayedComponents: .hourAndMinute
+                            )
+                        } else if schedule.dailyTiming == .window {
+                            LabeledContent("Allowed Hours") {
+                                HStack(spacing: 6) {
+                                    DatePicker(
+                                        "From",
+                                        selection: scheduleTimeBinding(
+                                            hour: \.windowStartHour,
+                                            minute: \.windowStartMinute
+                                        ),
+                                        displayedComponents: .hourAndMinute
+                                    )
+                                    .labelsHidden()
 
-                        Text(
-                            schedule.isAllDayWindow
-                                ? "Syncs at the first chance each day (launch, wake, or midnight) and retries every hour until one succeeds. Set different times to limit when syncing is allowed."
-                                : "Syncs at the first chance inside this window each day and retries every hour until one succeeds. A manual sync inside the window also counts."
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                                    Text("to")
+                                        .foregroundStyle(.secondary)
+
+                                    DatePicker(
+                                        "Until",
+                                        selection: scheduleTimeBinding(
+                                            hour: \.windowEndHour,
+                                            minute: \.windowEndMinute
+                                        ),
+                                        displayedComponents: .hourAndMinute
+                                    )
+                                    .labelsHidden()
+
+                                    if schedule.isOvernightWindow {
+                                        Text("next day")
+                                            .font(.caption2)
+                                            .foregroundStyle(.blue)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.blue.opacity(0.14), in: Capsule())
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(dailyScheduleCaption(for: schedule))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     } else {
                         DatePicker(
                             "Sync Time",
@@ -828,6 +876,34 @@ private struct InstanceEditorView: View {
                 isLoadingGalleries = false
             }
         }
+    }
+
+    private func dailyScheduleCaption(for schedule: ScheduleConfig) -> String {
+        switch schedule.dailyTiming {
+        case .anytime:
+            return "Syncs once a day at the first chance (launch, wake, or midnight). If a sync fails, it retries after 5 min, 15 min, then hourly until one succeeds. Manual syncs also count."
+        case .atTime:
+            let timeStr = formattedTime(hour: schedule.hour, minute: schedule.minute)
+            return "Syncs once a day starting at \(timeStr), or when your Mac next wakes. If a sync fails, it retries after 5 min, 15 min, then hourly until one succeeds. Manual syncs also count."
+        case .window:
+            if schedule.isAllDayWindow {
+                return "Start and end times match, so syncing is allowed all day. Retries after 5 min, 15 min, then hourly until one succeeds."
+            }
+            let fromStr = formattedTime(hour: schedule.windowStartHour, minute: schedule.windowStartMinute)
+            let untilStr = formattedTime(hour: schedule.windowEndHour, minute: schedule.windowEndMinute)
+            let range = schedule.isOvernightWindow
+                ? "\(fromStr) to \(untilStr) the next day"
+                : "\(fromStr) to \(untilStr)"
+            return "Syncs once a day between \(range). If a sync fails, it retries after 5 min, 15 min, then hourly until one succeeds or the window closes. Manual syncs inside the window also count."
+        }
+    }
+
+    private func formattedTime(hour: Int, minute: Int) -> String {
+        var comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        comps.hour = hour
+        comps.minute = minute
+        let date = Calendar.current.date(from: comps) ?? Date()
+        return date.formatted(date: .omitted, time: .shortened)
     }
 
     private func deviceDisplayLabel(_ device: MeuralDevice) -> String {

@@ -687,7 +687,7 @@ struct CoreIntegrationTests {
         #expect(decoded.minute == 30)
     }
 
-    @Test("Once-a-day schedule syncs once per allowed window, including all-day and overnight windows")
+    @Test("Unified Daily schedule supports Anytime, At Time, and Window (daytime & overnight) plus legacy once_per_day migration")
     func onceADayScheduleWindows() throws {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -695,8 +695,8 @@ struct CoreIntegrationTests {
             cal.date(from: DateComponents(year: 2026, month: 11, day: day, hour: hour, minute: minute))!
         }
 
-        // All-day window (start == end): due at any time until a sync succeeds that calendar day.
-        let allDay = ScheduleConfig(enabled: true, frequency: .oncePerDay)
+        // Anytime mode: due at any time until a sync succeeds that calendar day.
+        let allDay = ScheduleConfig(enabled: true, frequency: .daily, dailyTiming: .anytime)
         #expect(allDay.isAllDayWindow)
         #expect(allDay.isDue(at: at(27, 0, 1), lastRun: nil, calendar: cal))
         #expect(allDay.isDue(at: at(27, 10), lastRun: at(26, 23), calendar: cal))
@@ -706,9 +706,10 @@ struct CoreIntegrationTests {
 
         // Daytime window 09:00–17:00.
         let daytime = ScheduleConfig(
-            enabled: true, frequency: .oncePerDay,
+            enabled: true, frequency: .daily, dailyTiming: .window,
             windowStartHour: 9, windowStartMinute: 0, windowEndHour: 17, windowEndMinute: 0
         )
+        #expect(!daytime.isOvernightWindow)
         #expect(!daytime.isDue(at: at(27, 8, 59), lastRun: nil, calendar: cal))
         #expect(daytime.isDue(at: at(27, 9), lastRun: nil, calendar: cal))
         #expect(!daytime.isDue(at: at(27, 17), lastRun: nil, calendar: cal))
@@ -721,24 +722,35 @@ struct CoreIntegrationTests {
 
         // Overnight window 22:00–06:00 belongs to the day it starts on.
         let overnight = ScheduleConfig(
-            enabled: true, frequency: .oncePerDay,
+            enabled: true, frequency: .daily, dailyTiming: .window,
             windowStartHour: 22, windowStartMinute: 0, windowEndHour: 6, windowEndMinute: 0
         )
+        #expect(overnight.isOvernightWindow)
         #expect(overnight.syncWindow(containing: at(28, 2), calendar: cal) == DateInterval(start: at(27, 22), end: at(28, 6)))
         #expect(overnight.isDue(at: at(28, 2), lastRun: at(27, 12), calendar: cal))
         #expect(!overnight.isDue(at: at(28, 2), lastRun: at(27, 23), calendar: cal))
         #expect(!overnight.isDue(at: at(28, 12), lastRun: nil, calendar: cal))
         #expect(overnight.nextRunDate(after: at(28, 2), lastRun: at(27, 23), calendar: cal) == at(28, 22))
 
-        // Round-trips through JSON; legacy configs without window keys default to all day.
+        // Round-trips through JSON; legacy once_per_day configs migrate seamlessly to Daily + Anytime/Window.
         let decoded = try JSONDecoder().decode(ScheduleConfig.self, from: JSONEncoder().encode(daytime))
         #expect(decoded == daytime)
-        let legacy = try JSONDecoder().decode(
+        let legacyAllDay = try JSONDecoder().decode(
             ScheduleConfig.self,
             from: Data(#"{"enabled":true,"frequency":"once_per_day"}"#.utf8)
         )
-        #expect(legacy.frequency == .oncePerDay)
-        #expect(legacy.isAllDayWindow)
+        #expect(legacyAllDay.frequency == .daily)
+        #expect(legacyAllDay.dailyTiming == .anytime)
+        #expect(legacyAllDay.isAllDayWindow)
+
+        let legacyWindow = try JSONDecoder().decode(
+            ScheduleConfig.self,
+            from: Data(#"{"enabled":true,"frequency":"once_per_day","windowStartHour":8,"windowEndHour":22}"#.utf8)
+        )
+        #expect(legacyWindow.frequency == .daily)
+        #expect(legacyWindow.dailyTiming == .window)
+        #expect(legacyWindow.windowStartHour == 8)
+        #expect(legacyWindow.windowEndHour == 22)
     }
 
     @Test("SyncEngine records failed device pushes in SyncStateStore and clears them on success")
@@ -1479,14 +1491,15 @@ struct CoreIntegrationTests {
             gallerySyncMode: .createAndDelete,
             photoSelectionMode: .people,
             destinationAlbumName: "Living Room - :date:",
-            schedule: ScheduleConfig(enabled: true, frequency: .oncePerDay, windowStartHour: 8, windowEndHour: 22)
+            schedule: ScheduleConfig(enabled: true, frequency: .daily, dailyTiming: .window, windowStartHour: 8, windowEndHour: 22)
         )
         #expect(valid.validationIssues(hasCredentials: true).isEmpty)
 
         // 2. Per-instance schedule persists cleanly in JSON
         let decoded = try JSONDecoder().decode(InstanceConfig.self, from: JSONEncoder().encode(valid))
         #expect(decoded.schedule?.enabled == true)
-        #expect(decoded.schedule?.frequency == .oncePerDay)
+        #expect(decoded.schedule?.frequency == .daily)
+        #expect(decoded.schedule?.dailyTiming == .window)
         #expect(decoded.schedule?.windowStartHour == 8)
 
         // 3. Per-instance sync record persists in FileSyncStateStore
