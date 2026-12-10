@@ -2,6 +2,10 @@
 
 All notable changes to **MeuralSync** are documented in this file.
 
+## v1.0.31
+
+- Releases are now signed with an Apple **Developer ID Application** certificate (Hardened Runtime + secure timestamp) and **notarized & stapled** by Apple, eliminating Gatekeeper quarantine warnings on fresh installs and allowing macOS Photos & Keychain permissions to persist across future updates.
+
 ## v1.0.30
 
 - Removed the requirement to pick a Meural frame before syncing — instances with **Target Meural Frame** set to **None (Gallery Only)** now sync directly to your Meural gallery without blocking, and a target frame is only required when pushing/showing a gallery on a frame.
