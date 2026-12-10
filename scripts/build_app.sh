@@ -94,11 +94,16 @@ ${SPARKLE_PLIST_ENTRIES}
 EOF
 
 # Sign inside-out (avoids deprecated --deep).
-# For persistent Keychain & Photos permissions across updates, set SIGN_IDENTITY to a stable certificate.
+# For persistent Keychain & Photos permissions across updates, set SIGN_IDENTITY
+# to a "Developer ID Application: ..." certificate (or another stable cert).
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+SIGN_KEYCHAIN="${SIGN_KEYCHAIN:-}"
 SIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
 if [ "$SIGN_IDENTITY" != "-" ]; then
-    SIGN_ARGS+=(--options runtime)
+    SIGN_ARGS+=(--options runtime --timestamp)
+fi
+if [ -n "$SIGN_KEYCHAIN" ]; then
+    SIGN_ARGS+=(--keychain "$SIGN_KEYCHAIN")
 fi
 
 if [ -d "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework" ]; then

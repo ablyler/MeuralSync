@@ -97,12 +97,18 @@ You can customize person and location display names per instance in `~/Library/A
 1. Generate a Sparkle EdDSA keypair once (using Sparkle's `generate_keys` tool):
    - Add the **public** key as GitHub Actions secret `SPARKLE_PUBLIC_ED_KEY`.
    - Add the **private** key as GitHub Actions secret `SPARKLE_PRIVATE_ED_KEY`.
-2. Push a version tag:
+2. *(Recommended)* Configure Apple Developer ID signing & notarization so Photos/Keychain permissions persist across updates and Gatekeeper trusts downloads automatically:
+   - `DEVELOPER_ID_CERT_P12_BASE64`: base64-encoded `.p12` export of your **Developer ID Application** certificate
+   - `DEVELOPER_ID_CERT_PASSWORD`: password used when exporting the `.p12`
+   - `APPLE_NOTARY_KEY_BASE64`: base64-encoded App Store Connect API `.p8` key
+   - `APPLE_NOTARY_KEY_ID`: App Store Connect API Key ID
+   - `APPLE_NOTARY_ISSUER_ID`: App Store Connect API Issuer ID
+3. Push a version tag:
    ```bash
    git tag v1.0.0
    git push origin v1.0.0
    ```
-   The [Release workflow](.github/workflows/release.yml) builds `MeuralSync.app`, signs the archive, generates `appcast.xml`, and publishes both to GitHub Releases.
+   The [Release workflow](.github/workflows/release.yml) builds `MeuralSync.app`, signs & notarizes it (when secrets are set), generates `appcast.xml`, and publishes both to GitHub Releases.
 
 ## License
 
