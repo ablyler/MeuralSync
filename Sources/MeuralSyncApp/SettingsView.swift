@@ -209,6 +209,7 @@ private enum InstanceEditorTab: String, CaseIterable, Identifiable {
 private struct InstanceEditorView: View {
     @Binding var instance: InstanceConfig
     @Bindable var appState: AppState
+    @Environment(\.openWindow) private var openWindow
 
     @State private var selectedTab: InstanceEditorTab = .frame
     @State private var showingAccountSheet = false
@@ -654,8 +655,9 @@ private struct InstanceEditorView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Button("Open Settings") {
-                                appState.openFullDiskAccessSettings()
+                            Button("Set Up…") {
+                                DockVisibilityManager.shared.showInDockAndActivate()
+                                openWindow(id: "permissions")
                             }
                             .controlSize(.small)
                         }
@@ -1379,6 +1381,7 @@ private struct ChipFlowLayout: Layout {
 
 private struct ScheduleAndPermissionsTab: View {
     @Bindable var appState: AppState
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Form {
@@ -1413,8 +1416,14 @@ private struct ScheduleAndPermissionsTab: View {
                     }
                 }
 
-                Button("Refresh Permission Status") {
-                    appState.refreshPermissions()
+                HStack {
+                    Button("Guided Permissions Setup…") {
+                        DockVisibilityManager.shared.showInDockAndActivate()
+                        openWindow(id: "permissions")
+                    }
+                    Button("Refresh Status") {
+                        appState.refreshPermissions()
+                    }
                 }
             }
 

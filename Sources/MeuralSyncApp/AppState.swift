@@ -396,12 +396,33 @@ final class AppState {
 
     func requestPhotoAccess() {
         Task {
-            NSApp.activate()
+            DockVisibilityManager.shared.showInDockAndActivate()
             let status = await PhotoKitLibrary.requestAuthorization()
             photoAuthStatus = status
             if isPhotoAccessGranted {
                 refreshPermissions()
             }
+        }
+    }
+
+    /// Resets any stale TCC Photos entry (e.g., from an earlier ad-hoc build) and
+    /// immediately triggers the native macOS Photos permission dialog.
+    func resetAndRequestPhotoAccess() {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.ablyler.MeuralSync"
+        Task {
+            await Task.detached(priority: .userInitiated) {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+                proc.arguments = ["reset", "Photos", bundleID]
+                proc.standardOutput = Pipe()
+                proc.standardError = Pipe()
+                try? proc.run()
+                proc.waitUntilExit()
+            }.value
+            DockVisibilityManager.shared.showInDockAndActivate()
+            let status = await PhotoKitLibrary.requestAuthorization()
+            photoAuthStatus = status
+            refreshPermissions()
         }
     }
 

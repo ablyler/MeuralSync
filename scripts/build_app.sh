@@ -118,7 +118,11 @@ fi
 
 # Note: SwiftPM resource bundles in Contents/Resources/ contain only data (no executable)
 # and are sealed by the outer app bundle's CodeResources signature.
-codesign "${SIGN_ARGS[@]}" "$APP_BUNDLE"
+APP_SIGN_ARGS=("${SIGN_ARGS[@]}")
+if [ -f "$SCRIPT_DIR/MeuralSync.entitlements" ]; then
+    APP_SIGN_ARGS+=(--entitlements "$SCRIPT_DIR/MeuralSync.entitlements")
+fi
+codesign "${APP_SIGN_ARGS[@]}" "$APP_BUNDLE"
 
 echo "Built $APP_BUNDLE"
 echo "To install: cp -R \"$APP_BUNDLE\" /Applications/"

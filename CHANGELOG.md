@@ -2,6 +2,12 @@
 
 All notable changes to **MeuralSync** are documented in this file.
 
+## v1.0.32
+
+- Added the `com.apple.security.personal-information.photos-library` Hardened Runtime entitlement so signed & notarized releases properly prompt for and retain macOS Photos Library access.
+- Added a guided **Permissions Setup** window (with live status auto-refresh, one-click **Reset & Prompt Again** for stale Photos permissions, and a draggable `MeuralSync.app` card + **Reveal App in Finder** helper for Full Disk Access).
+- Consolidated and fixed text truncation on menu bar permission banners.
+
 ## v1.0.31
 
 - Releases are now signed with an Apple **Developer ID Application** certificate (Hardened Runtime + secure timestamp) and **notarized & stapled** by Apple, eliminating Gatekeeper quarantine warnings on fresh installs and allowing macOS Photos & Keychain permissions to persist across future updates.

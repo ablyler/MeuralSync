@@ -58,25 +58,46 @@ struct MenuBarView: View {
             }
 
             // Global permission banners
-            if !appState.isPhotoAccessGranted && !appState.isVerifyingPhotoAccess {
+            let needsPhotos = !appState.isPhotoAccessGranted && !appState.isVerifyingPhotoAccess
+            let needsFDA = appState.needsFullDiskAccessForPeople
+
+            if needsPhotos && needsFDA {
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.shield")
+                        .foregroundStyle(.orange)
+                    Text("Photos & Full Disk Access needed.")
+                        .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Set Up…") {
+                        DockVisibilityManager.shared.showInDockAndActivate()
+                        openWindow(id: "permissions")
+                    }
+                    .controlSize(.small)
+                }
+                .padding(8)
+                .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            } else if needsPhotos {
                 HStack(spacing: 8) {
                     Image(systemName: "photo.badge.exclamationmark")
                         .foregroundStyle(.orange)
                     Text(
                         appState.photoAuthStatus == .notDetermined
                             ? "Photos Library access is required to sync."
-                            : "Photos Library access is denied in System Settings."
+                            : "Photos Library access is off."
                     )
                     .font(.caption)
-                    Spacer()
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
                     if appState.photoAuthStatus == .notDetermined {
                         Button("Grant") {
                             appState.requestPhotoAccess()
                         }
                         .controlSize(.small)
                     } else {
-                        Button("Open Settings") {
-                            appState.openPhotosPrivacySettings()
+                        Button("Set Up…") {
+                            DockVisibilityManager.shared.showInDockAndActivate()
+                            openWindow(id: "permissions")
                         }
                         .controlSize(.small)
                     }
@@ -89,9 +110,11 @@ struct MenuBarView: View {
                         .foregroundStyle(.yellow)
                     Text("Limited Photos access; only selected photos can sync.")
                         .font(.caption)
-                    Spacer()
-                    Button("Settings") {
-                        appState.openPhotosPrivacySettings()
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Set Up…") {
+                        DockVisibilityManager.shared.showInDockAndActivate()
+                        openWindow(id: "permissions")
                     }
                     .controlSize(.small)
                 }
@@ -99,15 +122,17 @@ struct MenuBarView: View {
                 .background(.yellow.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             }
 
-            if appState.needsFullDiskAccessForPeople {
+            if !needsPhotos && needsFDA {
                 HStack(spacing: 8) {
                     Image(systemName: "person.2.slash")
                         .foregroundStyle(.orange)
-                    Text("Full Disk Access needed for People filtering.")
+                    Text("Full Disk Access needed for People.")
                         .font(.caption)
-                    Spacer()
-                    Button("Grant") {
-                        appState.openFullDiskAccessSettings()
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Set Up…") {
+                        DockVisibilityManager.shared.showInDockAndActivate()
+                        openWindow(id: "permissions")
                     }
                     .controlSize(.small)
                 }

@@ -33,6 +33,11 @@ struct MeuralSyncApp: App {
         }
         .defaultSize(width: 720, height: 480)
 
+        Window("Permissions Setup", id: "permissions") {
+            PermissionsSetupView(appState: appState)
+        }
+        .windowResizability(.contentSize)
+
         Settings {
             SettingsView(appState: appState)
         }
