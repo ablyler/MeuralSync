@@ -112,19 +112,8 @@ struct PlaceSearch: View {
         .task(id: selection) {
             guard let selection else { return }
             do {
-                let response = try await MKLocalSearch(request: .init(completion: selection)).start()
+                let coordinate = try await resolve(selection)
                 try Task.checkCancellation()
-                guard let item = response.mapItems.first else { throw MKError(.placemarkNotFound) }
-                let coordinate: CLLocationCoordinate2D
-                #if compiler(>=6.2)
-                if #available(macOS 26, *) {
-                    coordinate = item.location.coordinate
-                } else {
-                    coordinate = item.placemark.coordinate
-                }
-                #else
-                coordinate = item.placemark.coordinate
-                #endif
                 let name = [selection.title, selection.subtitle].filter { !$0.isEmpty }.joined(separator: ", ")
                 query.place = .init(name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
                 dismiss()
@@ -132,6 +121,26 @@ struct PlaceSearch: View {
                 guard !Task.isCancelled else { return }
                 suggestions.message = "Couldn’t locate this place. Try again or choose a different result."
                 self.selection = nil
+            }
+        }
+    }
+
+    // Older MapKit SDKs don't mark the response Sendable. Only pass the coordinates back to the UI.
+    private func resolve(_ completion: MKLocalSearchCompletion) async throws -> CLLocationCoordinate2D {
+        let search = MKLocalSearch(request: .init(completion: completion))
+        return try await withCheckedThrowingContinuation { continuation in
+            search.start { response, error in
+                guard let item = response?.mapItems.first else {
+                    continuation.resume(throwing: error ?? MKError(.placemarkNotFound))
+                    return
+                }
+                #if compiler(>=6.2)
+                if #available(macOS 26, *) {
+                    continuation.resume(returning: item.location.coordinate)
+                    return
+                }
+                #endif
+                continuation.resume(returning: item.placemark.coordinate)
             }
         }
     }

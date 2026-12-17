@@ -309,7 +309,7 @@ struct PhotoExclusionPicker: View {
 private struct PickerImage: View {
     let identifier: String
     let large: Bool
-    @State private var image: NSImage?
+    @State private var image: CGImage?
     @State private var unavailable = false
     @State private var requestID = PHInvalidImageRequestID
 
@@ -317,7 +317,7 @@ private struct PickerImage: View {
         Color.clear
             .overlay {
                 if let image {
-                    Image(nsImage: image).resizable().interpolation(.high)
+                    Image(decorative: image, scale: 1).resizable().interpolation(.high)
                         .aspectRatio(contentMode: large ? .fit : .fill)
                 } else if unavailable {
                     Text("Unavailable\n\(identifier.prefix(8))").multilineTextAlignment(.center).font(.caption)
@@ -343,9 +343,10 @@ private struct PickerImage: View {
                     contentMode: large ? .aspectFit : .aspectFill, options: options
                 ) { @Sendable result, info in
                     guard info?[PHImageCancelledKey] as? Bool != true else { return }
+                    let bitmap = result?.cgImage(forProposedRect: nil, context: nil, hints: nil)
                     Task { @MainActor in
-                        image = result
-                        unavailable = result == nil
+                        image = bitmap
+                        unavailable = bitmap == nil
                     }
                 }
             }

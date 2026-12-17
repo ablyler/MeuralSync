@@ -2,7 +2,7 @@
 
 All notable changes to **MeuralSync** are documented in this file.
 
-## v1.0.33
+## v1.0.34
 
 - Exclude individual photos from future syncs for each instance, including On This Day picks. Open **Settings → Instances → Photos** to browse matching photos or review saved exclusions with **Show Excluded**.
 - Preview photos at full size and compare them with the arrow keys. Sort by date, curation score, favorites, named people, or resolution. Search by person, album, date, or time, and use **Place** to find photos near a town or landmark with Apple Maps.
