@@ -2,6 +2,10 @@
 
 All notable changes to **MeuralSync** are documented in this file.
 
+## v1.0.35
+
+- Rebuilt MeuralSync with Xcode 27. This release includes the same photo exclusion, search, and gallery features as v1.0.34 and still supports macOS 14 or later.
+
 ## v1.0.34
 
 - Exclude individual photos from future syncs for each instance, including On This Day picks. Open **Settings → Instances → Photos** to browse matching photos or review saved exclusions with **Show Excluded**.
