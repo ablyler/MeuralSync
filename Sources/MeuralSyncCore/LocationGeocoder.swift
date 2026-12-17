@@ -39,6 +39,15 @@ public actor LocationGeocoder {
         }
     }
 
+    /// Picker searches must never trigger reverse geocoding for a whole library.
+    public func cachedLocations(for photos: [PhotoMetadata]) -> [PhotoMetadata] {
+        photos.map { photo in
+            guard let lat = photo.latitude, let lon = photo.longitude,
+                  let info = cache[Self.coordinateKey(latitude: lat, longitude: lon)] else { return photo }
+            return photo.withLocation(placeName: info.placeName, areasOfInterest: info.areasOfInterest)
+        }
+    }
+
     /// Enriches only photos that have coordinates but no `placeName` yet.
     public func enrichLocations(for photos: [PhotoMetadata]) async -> [PhotoMetadata] {
         var result: [PhotoMetadata] = []

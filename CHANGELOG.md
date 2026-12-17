@@ -2,6 +2,13 @@
 
 All notable changes to **MeuralSync** are documented in this file.
 
+## v1.0.33
+
+- Exclude individual photos from future syncs for each instance, including On This Day picks. Open **Settings → Instances → Photos** to browse matching photos or review saved exclusions with **Show Excluded**.
+- Preview photos at full size and compare them with the arrow keys. Sort by date, curation score, favorites, named people, or resolution. Search by person, album, date, or time, and use **Place** to find photos near a town or landmark with Apple Maps.
+- Exclude photos directly from **Galleries** and remove them from the current account album. For paired photos, MeuralSync keeps the other photo as a standalone image before removing the pair. Apple Photos originals and other albums stay untouched.
+- New uploads remember their Apple Photos sources locally. If an older upload can’t be matched, choose its original in the preview.
+
 ## v1.0.32
 
 - Added the `com.apple.security.personal-information.photos-library` Hardened Runtime entitlement so signed & notarized releases properly prompt for and retain macOS Photos Library access.

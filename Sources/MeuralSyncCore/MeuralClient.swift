@@ -262,6 +262,24 @@ public struct MeuralItem: Codable, Sendable, Equatable, Identifiable {
     public let thumbnailURL: URL?
     public let fileSizeBytes: Int64?
 
+    /// Older uploads used the Photos UUIDs in their filenames, in display order.
+    public var legacyPhotoIdentifiers: [String] {
+        for candidate in [name, imageURL?.lastPathComponent, thumbnailURL?.lastPathComponent].compactMap({ $0 }) {
+            let stem = (candidate as NSString).deletingPathExtension
+            let parts: [String]
+            if let pair = stem.wholeMatch(of: /combined-([A-Fa-f0-9-]{36})-([A-Fa-f0-9-]{36})/) {
+                parts = [String(pair.1), String(pair.2)]
+            } else if let single = stem.wholeMatch(of: /([A-Fa-f0-9-]{36})-(?:fullsize|single)/) {
+                parts = [String(single.1)]
+            } else {
+                continue
+            }
+            let ids = parts.compactMap { UUID(uuidString: $0)?.uuidString }
+            if ids.count == parts.count { return ids.map { $0 + "/L0/001" } }
+        }
+        return []
+    }
+
     public init(
         id: Int,
         name: String? = nil,
@@ -879,15 +897,20 @@ public actor MeuralClient {
         return all
     }
 
-    /// Detaches an item from a gallery and deletes the underlying account item if it is no longer
-    /// referenced by any other gallery (with an empty-`itemIds` safety guard).
-    @discardableResult
-    public func removeItemFromGalleryAndDeleteIfOrphan(galleryID: Int, itemID: Int) async throws -> ManualItemDeleteResult {
+    /// Remove only this album membership, even when the item has no other albums.
+    public func detachItem(galleryID: Int, itemID: Int) async throws {
         do {
             try await deleteGalleryItem(galleryID: galleryID, itemID: itemID)
         } catch let err as MeuralAPIError where err.statusCode == 404 {
             // Already detached.
         }
+    }
+
+    /// Detaches an item from a gallery and deletes the underlying account item if it is no longer
+    /// referenced by any other gallery (with an empty-`itemIds` safety guard).
+    @discardableResult
+    public func removeItemFromGalleryAndDeleteIfOrphan(galleryID: Int, itemID: Int) async throws -> ManualItemDeleteResult {
+        try await detachItem(galleryID: galleryID, itemID: itemID)
 
         let otherGalleries: [MeuralGallery]
         do {

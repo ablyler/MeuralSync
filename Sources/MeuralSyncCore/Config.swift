@@ -476,6 +476,7 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
     public var sourceAlbumIdentifier: String?
     /// Human-readable Apple Photos album name fallback used when `photoSelectionMode == .album`.
     public var sourceAlbumName: String?
+    public var excludedPhotoIdentifiers: [String]
     public var photoCount: Int
     public var photoScoreCurationMin: Double?
     public var onThisDayPercent: Int?
@@ -507,6 +508,7 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
         case photoSelectionMode = "photo_selection_mode"
         case sourceAlbumIdentifier = "source_album_identifier"
         case sourceAlbumName = "source_album_name"
+        case excludedPhotoIdentifiers = "excluded_photo_identifiers"
         case photoCount = "photo_count"
         case photoScoreCurationMin = "photo_score_curation_min"
         case onThisDayPercent = "on_this_day_percent"
@@ -535,6 +537,7 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
         photoSelectionMode: PhotoSelectionMode = .people,
         sourceAlbumIdentifier: String? = nil,
         sourceAlbumName: String? = nil,
+        excludedPhotoIdentifiers: [String] = [],
         photoCount: Int = 100,
         photoScoreCurationMin: Double? = 0.5,
         onThisDayPercent: Int? = 20,
@@ -561,6 +564,7 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
         self.photoSelectionMode = photoSelectionMode
         self.sourceAlbumIdentifier = sourceAlbumIdentifier
         self.sourceAlbumName = sourceAlbumName
+        self.excludedPhotoIdentifiers = excludedPhotoIdentifiers
         self.photoCount = max(1, min(1000, photoCount))
         self.photoScoreCurationMin = photoScoreCurationMin.map { max(0.0, min(1.0, $0)) }
         self.onThisDayPercent = onThisDayPercent.map { max(0, min(100, $0)) }
@@ -590,6 +594,7 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
         self.photoSelectionMode = try container.decodeIfPresent(PhotoSelectionMode.self, forKey: .photoSelectionMode) ?? .people
         self.sourceAlbumIdentifier = try container.decodeIfPresent(String.self, forKey: .sourceAlbumIdentifier)
         self.sourceAlbumName = try container.decodeIfPresent(String.self, forKey: .sourceAlbumName)
+        self.excludedPhotoIdentifiers = try container.decodeIfPresent([String].self, forKey: .excludedPhotoIdentifiers) ?? []
         let rawPhotoCount = try container.decodeIfPresent(Int.self, forKey: .photoCount) ?? 100
         self.photoCount = max(1, min(1000, rawPhotoCount))
         self.photoScoreCurationMin = (try container.decodeIfPresent(Double.self, forKey: .photoScoreCurationMin))
@@ -662,21 +667,40 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
             }
         }
 
-        if photoSelectionMode == .album {
-            let hasID = !(sourceAlbumIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            let hasName = !(sourceAlbumName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            if !hasID && !hasName {
-                issues.append(
-                    InstanceValidationIssue(
-                        id: "source_album",
-                        shortLabel: "Pick a Photos album",
-                        detail: "Select an Apple Photos album to sync from."
-                    )
+        if photoSelectionMode == .album && !hasSourceAlbum {
+            issues.append(
+                InstanceValidationIssue(
+                    id: "source_album",
+                    shortLabel: "Pick a Photos album",
+                    detail: "Select an Apple Photos album to sync from."
                 )
-            }
+            )
         }
 
         return issues
+    }
+
+    /// The candidate pool shared by sync and the exclusion picker, before exclusions or sampling.
+    public func photoQueryOptions() throws -> PhotosQueryOptions {
+        switch photoSelectionMode {
+        case .people:
+            return PhotosQueryOptions(
+                includePeople: people.include, excludePeople: people.exclude,
+                curationScoreMin: photoScoreCurationMin
+            )
+        case .album:
+            guard hasSourceAlbum else { throw SyncError.missingSourceAlbum(name) }
+            return PhotosQueryOptions(
+                albumIdentifier: sourceAlbumIdentifier, albumName: sourceAlbumName,
+                curationScoreMin: photoScoreCurationMin
+            )
+        }
+    }
+
+    private var hasSourceAlbum: Bool {
+        [sourceAlbumIdentifier, sourceAlbumName].contains {
+            !($0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
     }
 
     /// Computes how many slots to reserve for "On This Day" photos.
@@ -695,12 +719,18 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
 public struct PhotoMetadata: Sendable, Equatable, Identifiable {
     public var id: String { uuid }
 
+    /// Legacy upload names contain only the UUID portion of a PhotoKit identifier.
+    public static func sourceUUID(_ identifier: String) -> String {
+        String(identifier.prefix { $0 != "/" }).uppercased()
+    }
+
     public let uuid: String
     public let localIdentifier: String
     public let date: Date
     public let width: Int
     public let height: Int
     public let curationScore: Double
+    public let isFavorite: Bool
     public let persons: [String]
     public let placeName: String?
     public let areasOfInterest: [String]
@@ -716,6 +746,7 @@ public struct PhotoMetadata: Sendable, Equatable, Identifiable {
         width: Int,
         height: Int,
         curationScore: Double = 0.0,
+        isFavorite: Bool = false,
         persons: [String] = [],
         placeName: String? = nil,
         areasOfInterest: [String] = [],
@@ -730,6 +761,7 @@ public struct PhotoMetadata: Sendable, Equatable, Identifiable {
         self.width = width
         self.height = height
         self.curationScore = curationScore
+        self.isFavorite = isFavorite
         self.persons = persons
         self.placeName = placeName
         self.areasOfInterest = areasOfInterest
@@ -747,6 +779,7 @@ public struct PhotoMetadata: Sendable, Equatable, Identifiable {
             width: width,
             height: height,
             curationScore: curationScore,
+            isFavorite: isFavorite,
             persons: persons,
             placeName: placeName,
             areasOfInterest: areasOfInterest,

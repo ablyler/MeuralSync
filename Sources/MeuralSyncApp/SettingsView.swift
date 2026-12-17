@@ -1,6 +1,5 @@
 import AppKit
 import MeuralSyncCore
-import Photos
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -215,6 +214,7 @@ private struct InstanceEditorView: View {
     @State private var showingAccountSheet = false
     @State private var showValidationDetails = false
     @State private var showFineTuning = false
+    @State private var exclusionTab: PhotoExclusionPicker.Tab?
 
     @State private var email = ""
     @State private var availableDevices: [MeuralDevice] = []
@@ -712,6 +712,19 @@ private struct InstanceEditorView: View {
                         .foregroundStyle(.orange)
                     }
                 }
+            }
+
+            Section("Excluded Photos") {
+                HStack {
+                    Button("Choose Photos to Exclude…") { exclusionTab = .matches }
+                    Button("Show Excluded (\(instance.excludedPhotoIdentifiers.count))") { exclusionTab = .excluded }
+                }
+                .sheet(item: $exclusionTab) { tab in
+                    PhotoExclusionPicker(instance: $instance, albums: appState.availableAlbums, initialTab: tab)
+                }
+                Text("Browse photos matching this instance’s filters. Exclusions apply to future syncs.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Captions & Fine-Tuning") {

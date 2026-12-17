@@ -297,7 +297,8 @@ final class AppState {
         }
     }
 
-    func saveConfig() {
+    @discardableResult
+    func saveConfig() -> Bool {
         let url = Self.configFileURL
         do {
             try FileManager.default.createDirectory(
@@ -308,8 +309,10 @@ final class AppState {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(config)
             try data.write(to: url, options: .atomic)
+            return true
         } catch {
             appendLog("Failed to save config: \(error.localizedDescription)")
+            return false
         }
     }
 
@@ -522,6 +525,41 @@ final class AppState {
 
     func trackedGalleryIDs(for instance: InstanceConfig) -> Set<Int> {
         syncStateStore.trackedGalleryIDs(for: instance.storageKey)
+    }
+
+    func photoSources(for item: MeuralItem, instance: InstanceConfig) -> [String] {
+        _ = syncStateVersion
+        let saved = syncStateStore.sourceIdentifiers(for: item.id, instanceKey: instance.storageKey)
+        return saved.isEmpty ? item.legacyPhotoIdentifiers : saved
+    }
+
+    func setPhotoExcluded(_ excluded: Bool, identifier: String, instanceID: UUID) -> Bool {
+        guard let index = config.instances.firstIndex(where: { $0.id == instanceID }) else { return false }
+        let uuid = PhotoMetadata.sourceUUID(identifier)
+        let previous = config.instances[index].excludedPhotoIdentifiers
+        if excluded {
+            guard !previous.contains(where: { PhotoMetadata.sourceUUID($0) == uuid }) else { return true }
+            config.instances[index].excludedPhotoIdentifiers.append(identifier)
+        } else {
+            config.instances[index].excludedPhotoIdentifiers.removeAll { PhotoMetadata.sourceUUID($0) == uuid }
+        }
+        guard saveConfig() else {
+            config.instances[index].excludedPhotoIdentifiers = previous
+            return false
+        }
+        return true
+    }
+
+    func removeExcludedItem(
+        galleryID: Int, itemID: Int, sources: [String], instance: InstanceConfig,
+        detectedOrientation: CanvasOrientation?, client: MeuralClient
+    ) async throws -> Bool {
+        try await SyncEngine.removeExcludedItem(
+            galleryID: galleryID, itemID: itemID, sources: sources, instance: instance,
+            detectedOrientation: detectedOrientation, client: client, stateStore: syncStateStore
+        ) { [photoLibrary] identifier in
+            try await photoLibrary.galleryPhoto(identifier: identifier)
+        }
     }
 
     func recordManualGalleryDeletion(_ galleryID: Int, deletedItemIDs: Set<Int>, for instance: InstanceConfig) {

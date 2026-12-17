@@ -96,8 +96,6 @@ public final class PhotoKitLibrary: PhotoLibraryProviding, @unchecked Sendable {
     public func queryPhotos(options: PhotosQueryOptions) async throws -> [PhotoMetadata] {
         try requireAuthorized()
 
-        let hasPeopleFilter = !options.includePeople.isEmpty || !options.excludePeople.isEmpty
-
         let fetchOptions = PHFetchOptions()
         fetchOptions.includeHiddenAssets = !options.excludeHidden
         fetchOptions.includeAllBurstAssets = false
@@ -134,6 +132,21 @@ public final class PhotoKitLibrary: PhotoLibraryProviding, @unchecked Sendable {
             assetsResult = PHAsset.fetchAssets(with: fetchOptions)
         }
 
+        return try metadata(for: assetsResult, options: options)
+    }
+
+    /// Re-render an existing gallery photo independently of the current selection filters.
+    public func galleryPhoto(identifier: String) async throws -> PhotoMetadata {
+        try requireAuthorized()
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
+        guard let photo = try metadata(for: assets, options: PhotosQueryOptions()).first else {
+            throw PhotoExportError.assetNotFound(identifier)
+        }
+        return await enrichLocations(for: [photo]).first ?? photo
+    }
+
+    private func metadata(for assetsResult: PHFetchResult<PHAsset>, options: PhotosQueryOptions) throws -> [PhotoMetadata] {
+        let hasPeopleFilter = !options.includePeople.isEmpty || !options.excludePeople.isEmpty
         var candidates: [(asset: PHAsset, score: Double)] = []
         candidates.reserveCapacity(assetsResult.count)
 
@@ -222,6 +235,7 @@ public final class PhotoKitLibrary: PhotoLibraryProviding, @unchecked Sendable {
                     width: asset.pixelWidth,
                     height: asset.pixelHeight,
                     curationScore: score,
+                    isFavorite: asset.isFavorite,
                     persons: persons,
                     placeName: nil,
                     areasOfInterest: [],

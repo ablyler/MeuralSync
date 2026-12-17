@@ -24,6 +24,7 @@ public struct SyncProgress: Sendable, Equatable {
 
 public enum SyncError: Error, LocalizedError, Sendable {
     case alreadyRunning
+    case invalidPhotoExclusion
     case missingCredentials([String])
     case missingTargetGallery(String)
     case targetGalleryNotFound(String, Int)
@@ -36,6 +37,8 @@ public enum SyncError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
+        case .invalidPhotoExclusion:
+            return "The saved exclusions no longer match this album item. Refresh the album and try again."
         case .alreadyRunning:
             return "A sync is already in progress."
         case .missingCredentials(let names):
@@ -312,35 +315,9 @@ public actor SyncEngine {
         log("Starting sync...")
         onProgress(SyncProgress(instanceName: instance.name, phase: "Querying Photos library..."))
 
-        let queryOptions: PhotosQueryOptions
-        switch instance.photoSelectionMode {
-        case .people:
-            queryOptions = PhotosQueryOptions(
-                includePeople: instance.people.include,
-                excludePeople: instance.people.exclude,
-                curationScoreMin: instance.photoScoreCurationMin,
-                excludeScreenshots: true,
-                excludeMovies: true,
-                excludeHidden: true
-            )
-        case .album:
-            let hasAlbumID = !(instance.sourceAlbumIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            let hasAlbumName = !(instance.sourceAlbumName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            guard hasAlbumID || hasAlbumName else {
-                throw SyncError.missingSourceAlbum(instance.name)
-            }
-            queryOptions = PhotosQueryOptions(
-                includePeople: [],
-                excludePeople: [],
-                albumIdentifier: instance.sourceAlbumIdentifier,
-                albumName: instance.sourceAlbumName,
-                curationScoreMin: instance.photoScoreCurationMin,
-                excludeScreenshots: true,
-                excludeMovies: true,
-                excludeHidden: true
-            )
-        }
-        let allMatching = try await photoLibrary.queryPhotos(options: queryOptions)
+        let matches = try await photoLibrary.queryPhotos(options: instance.photoQueryOptions())
+        let excluded = Set(instance.excludedPhotoIdentifiers.map(PhotoMetadata.sourceUUID))
+        let allMatching = excluded.isEmpty ? matches : matches.filter { !excluded.contains($0.uuid.uppercased()) }
         log("Found \(allMatching.count) matching photos")
 
         let otdCount = instance.resolvedOnThisDayCount
@@ -442,7 +419,7 @@ public actor SyncEngine {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        var pendingPaired: [(image: CGImage, uuid: String)] = []
+        var pendingPaired: [(image: CGImage, uuid: String, localIdentifier: String)] = []
         var consecutiveFailures = 0
         var uploadedItemIDs = Set<Int>()
 
@@ -504,7 +481,7 @@ public actor SyncEngine {
                     defer { try? FileManager.default.removeItem(at: outURL) }
                     log("Uploading \(resolvedOrientation.rawValue) \(photo.uuid): \(captionSummary)")
                     let itemID = try await client.createItem(fileURL: outURL)
-                    stateStore.recordItemID(itemID, for: stateKey)
+                    stateStore.recordItemID(itemID, sources: [photo.localIdentifier], for: stateKey)
                     try await client.attachItem(galleryID: gallery.id, itemID: itemID)
                     uploadedItemIDs.insert(itemID)
                     consecutiveFailures = 0
@@ -516,7 +493,7 @@ public actor SyncEngine {
                 case .pairedImage(let captioned, let uuid, let captionSummary):
                     let pairKind = resolvedOrientation == .portrait ? "landscape" : "portrait"
                     log("Prepared \(pairKind) \(uuid): \(captionSummary)")
-                    pendingPaired.append((captioned, uuid))
+                    pendingPaired.append((captioned, uuid, photo.localIdentifier))
 
                     if pendingPaired.count >= 2 {
                         let first = pendingPaired.removeLast()
@@ -530,7 +507,7 @@ public actor SyncEngine {
                         }
                         log("Uploading combined \(pairKind)s \(first.uuid) + \(second.uuid)")
                         let itemID = try await client.createItem(fileURL: outURL)
-                        stateStore.recordItemID(itemID, for: stateKey)
+                        stateStore.recordItemID(itemID, sources: [first.localIdentifier, second.localIdentifier], for: stateKey)
                         try await client.attachItem(galleryID: gallery.id, itemID: itemID)
                         uploadedItemIDs.insert(itemID)
                         consecutiveFailures = 0
@@ -573,7 +550,7 @@ public actor SyncEngine {
                 }
                 log("Uploading remaining photo \(leftover.uuid)")
                 let itemID = try await client.createItem(fileURL: outURL)
-                stateStore.recordItemID(itemID, for: stateKey)
+                stateStore.recordItemID(itemID, sources: [leftover.localIdentifier], for: stateKey)
                 try await client.attachItem(galleryID: gallery.id, itemID: itemID)
                 uploadedItemIDs.insert(itemID)
             } catch is CancellationError {
@@ -769,5 +746,57 @@ public actor SyncEngine {
             )
         )
         return selectedPhotos.count
+    }
+}
+
+extension SyncEngine {
+    /// Keep the surviving source as a standalone item before detaching a combined image.
+    /// Returns true when a photo was retained, including on retry after a failed detach.
+    public static func removeExcludedItem(
+        galleryID: Int, itemID: Int, sources: [String], instance: InstanceConfig,
+        detectedOrientation: CanvasOrientation?, client: MeuralClient, stateStore: any SyncStateStoring,
+        exporter: any PhotoExporting = PhotoKitExporter(),
+        loadPhoto: @Sendable (String) async throws -> PhotoMetadata
+    ) async throws -> Bool {
+        let excluded = Set(instance.excludedPhotoIdentifiers.map(PhotoMetadata.sourceUUID))
+        guard (1...2).contains(sources.count), sources.contains(where: { excluded.contains(PhotoMetadata.sourceUUID($0)) }) else {
+            throw SyncError.invalidPhotoExclusion
+        }
+        let survivor = sources.first { !excluded.contains(PhotoMetadata.sourceUUID($0)) }
+        if let survivor {
+            let uuid = PhotoMetadata.sourceUUID(survivor)
+            let items = try await client.getGalleryItems(galleryID: galleryID)
+            let alreadyPresent = items.contains { item in
+                let saved = stateStore.sourceIdentifiers(for: item.id, instanceKey: instance.storageKey)
+                let identifiers = saved.isEmpty ? item.legacyPhotoIdentifiers : saved
+                return item.id != itemID && identifiers.map(PhotoMetadata.sourceUUID) == [uuid]
+            }
+            if !alreadyPresent {
+                let photo = try await loadPhoto(survivor)
+                let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: directory) }
+                let original = try await exporter.exportPhoto(photo, toDirectory: directory)
+                let output = directory.appendingPathComponent("\(photo.uuid)-single.jpg")
+                let orientation: CanvasOrientation = switch instance.frameOrientation {
+                case .portrait: .portrait
+                case .landscape: .landscape
+                case .auto: detectedOrientation ?? .portrait
+                }
+                try autoreleasepool {
+                    let image = try ImageProcessor.loadOrientedImage(from: original)
+                    _ = try ImageProcessor.processFullsizeImage(
+                        image, photo: photo, includeList: instance.people.include,
+                        locationAliases: instance.captionLocationAliases, personAliases: instance.captionPersonAliases,
+                        dateFormat: instance.captionDateFormat, orientation: orientation, outputURL: output
+                    )
+                }
+                let replacement = try await client.createItem(fileURL: output)
+                stateStore.recordItemID(replacement, sources: [photo.localIdentifier], for: instance.storageKey)
+                try await client.attachItem(galleryID: galleryID, itemID: replacement)
+            }
+        }
+        try await client.detachItem(galleryID: galleryID, itemID: itemID)
+        return survivor != nil
     }
 }

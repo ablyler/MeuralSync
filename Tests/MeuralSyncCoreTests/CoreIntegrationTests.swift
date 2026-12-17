@@ -62,6 +62,27 @@ private final class MockTransport: HTTPTransport, @unchecked Sendable {
     }
 }
 
+private struct SyntheticExporter: PhotoExporting {
+    func exportPhoto(_ photo: PhotoMetadata, toDirectory directory: URL) async throws -> URL {
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = CGContext(
+            data: nil,
+            width: photo.width,
+            height: photo.height,
+            bitsPerComponent: 8,
+            bytesPerRow: photo.width * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        )!
+        ctx.setFillColor(CGColor(srgbRed: 0.2, green: 0.4, blue: 0.6, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: photo.width, height: photo.height))
+        let image = ctx.makeImage()!
+        let outURL = directory.appendingPathComponent("\(photo.uuid).jpg")
+        try ImageProcessor.saveJPEG(image, to: outURL)
+        return outURL
+    }
+}
+
 @Suite("MeuralClient & SyncEngine & PhotosDatabase")
 struct CoreIntegrationTests {
     @Test("MeuralClient authenticates via Cognito, handles 401 refresh, and retries transient upload errors")
@@ -208,26 +229,6 @@ struct CoreIntegrationTests {
                 photos.map { $0.withLocation(placeName: "Orlando, FL", areasOfInterest: []) }
             }
         }
-        struct SyntheticExporter: PhotoExporting {
-            func exportPhoto(_ photo: PhotoMetadata, toDirectory directory: URL) async throws -> URL {
-                let cs = CGColorSpace(name: CGColorSpace.sRGB)!
-                let ctx = CGContext(
-                    data: nil,
-                    width: photo.width,
-                    height: photo.height,
-                    bitsPerComponent: 8,
-                    bytesPerRow: photo.width * 4,
-                    space: cs,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-                )!
-                ctx.setFillColor(CGColor(srgbRed: 0.2, green: 0.4, blue: 0.6, alpha: 1))
-                ctx.fill(CGRect(x: 0, y: 0, width: photo.width, height: photo.height))
-                let image = ctx.makeImage()!
-                let outURL = directory.appendingPathComponent("\(photo.uuid).jpg")
-                try ImageProcessor.saveJPEG(image, to: outURL)
-                return outURL
-            }
-        }
 
         let store = InMemoryCredentialStore()
         let instance = InstanceConfig(
@@ -235,7 +236,7 @@ struct CoreIntegrationTests {
             enabled: true,
             sendToDevices: false,
             frameOrientation: .portrait,
-            photoCount: 2,
+            photoCount: 4,
             destinationAlbumName: "Family Photos - :date:",
             randomizeGalleryName: false,
             uploadIntervalSeconds: 0
@@ -309,6 +310,8 @@ struct CoreIntegrationTests {
 
         let photos = [
             PhotoMetadata(uuid: "portrait-1", date: Date(), width: 300, height: 400, persons: ["Alice"]),
+            PhotoMetadata(uuid: "landscape-2", date: Date(), width: 400, height: 300),
+            PhotoMetadata(uuid: "landscape-3", date: Date(), width: 400, height: 300),
             PhotoMetadata(uuid: "landscape-1", date: Date(), width: 400, height: 300, persons: ["Alice"]),
         ]
 
@@ -324,14 +327,165 @@ struct CoreIntegrationTests {
             }
         )
 
-        // Both portrait-1 (200) and odd landscape-1 (201) were uploaded
-        #expect(nextItemID == 202)
+        // Full-size, paired, and leftover uploads all retain their exact source identifiers.
+        #expect(nextItemID == 203)
+        let sources = (200...202).map { stateStore.sourceIdentifiers(for: $0, instanceKey: instance.storageKey) }
+        #expect(sources.map(\.count).sorted() == [1, 1, 2])
+        #expect(Set(sources.joined()) == Set(photos.map(\.localIdentifier)))
         // Old gallery 10 deleted and pruned from stateStore
         #expect(deletedGalleries == [10])
         #expect(stateStore.trackedGalleryIDs(for: instance.storageKey) == [20])
-        // Old gallery item 100 and orphan 101 deleted; 404 item 102 pruned; shared item 103 & fresh uploads 200/201 preserved!
+        // Old gallery item 100 and orphan 101 deleted; 404 item 102 pruned; shared item 103 & fresh uploads 200–202 preserved!
         #expect(Set(deletedItems) == Set([100, 101]))
-        #expect(stateStore.trackedItemIDs(for: instance.storageKey) == Set([103, 200, 201]))
+        #expect(stateStore.trackedItemIDs(for: instance.storageKey) == Set([103, 200, 201, 202]))
+    }
+
+    @Test("Exclusion picker and sync use the same unsampled People and Album criteria")
+    func exclusionPickerCriteria() throws {
+        var instance = InstanceConfig(
+            name: "Frame", sourceAlbumIdentifier: "album", sourceAlbumName: "Trips",
+            excludedPhotoIdentifiers: ["already-excluded"], photoCount: 1,
+            photoScoreCurationMin: 0.7, onThisDayPercent: 100,
+            people: PeopleFilter(include: ["Alice"], exclude: ["Bob"])
+        )
+        let people = try instance.photoQueryOptions()
+        #expect(people.includePeople == ["Alice"])
+        #expect(people.excludePeople == ["Bob"])
+        #expect(people.albumIdentifier == nil && people.albumName == nil)
+        #expect(people.curationScoreMin == 0.7)
+        #expect(people.excludeScreenshots && people.excludeMovies && people.excludeHidden)
+
+        instance.photoSelectionMode = .album
+        let album = try instance.photoQueryOptions()
+        #expect(album.albumIdentifier == "album" && album.albumName == "Trips")
+        #expect(album.includePeople.isEmpty && album.excludePeople.isEmpty)
+        #expect(album.curationScoreMin == 0.7)
+        #expect(album.excludeScreenshots && album.excludeMovies && album.excludeHidden)
+        instance.sourceAlbumIdentifier = nil
+        instance.sourceAlbumName = " "
+        #expect(throws: SyncError.self) { try instance.photoQueryOptions() }
+    }
+
+    @Test("Gallery sources survive restart, preserve pair order, and follow item cleanup")
+    func galleryPhotoSources() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(#"{"itemIDsByInstance":{"frame":[7]}}"#.utf8).write(to: url)
+        let store = FileSyncStateStore(fileURL: url)
+        #expect(store.trackedItemIDs(for: "frame") == [7])
+        let pair = ["A/L0/002", "B/L0/001"]
+        store.recordItemID(8, sources: pair, for: "frame")
+        let restored = FileSyncStateStore(fileURL: url)
+        #expect(restored.sourceIdentifiers(for: 8, instanceKey: "frame") == pair)
+        #expect(restored.sourceIdentifiers(for: 8, instanceKey: "other").isEmpty)
+        restored.removeItemIDs([8], for: "frame")
+        #expect(FileSyncStateStore(fileURL: url).sourceIdentifiers(for: 8, instanceKey: "frame").isEmpty)
+    }
+
+    @Test("Older MeuralSync filenames identify individual and paired originals")
+    func olderGalleryPhotos() {
+        let a = UUID().uuidString
+        let b = UUID().uuidString
+        let pair = MeuralItem(id: 1, name: "combined-\(a)-\(b).jpg")
+        #expect(pair.legacyPhotoIdentifiers == [a + "/L0/001", b + "/L0/001"])
+        #expect(MeuralItem(id: 2, name: "\(a)-single").legacyPhotoIdentifiers == [a + "/L0/001"])
+        let url = URL(string: "https://example.com/\(b)-fullsize.jpg")
+        #expect(MeuralItem(id: 3, name: "Sunset", imageURL: url).legacyPhotoIdentifiers == [b + "/L0/001"])
+        #expect(MeuralItem(id: 4, name: "combined-\(a)-invalid.jpg").legacyPhotoIdentifiers.isEmpty)
+    }
+
+    enum PairScenario: CaseIterable, Sendable {
+        case excludeFirst, excludeSecond, bothExcluded, staleExclusion, missingOriginal, uploadFailure, attachFailure, retry
+    }
+
+    @Test("Pair exclusion keeps the other source before detaching and avoids duplicate replacements",
+          arguments: PairScenario.allCases)
+    func excludeFromPair(scenario: PairScenario) async throws {
+        let store = InMemoryCredentialStore()
+        try store.setCredentials(MeuralCredentials(email: "u@example.com", password: "pw"), for: "frame")
+        try store.setCachedToken("tok", for: "frame")
+        let sources = ["A/L0/001", "B/L0/002"]
+        let keep = scenario == .excludeSecond ? 0 : 1
+        let exclusions: [String] = switch scenario {
+        case .bothExcluded: sources
+        case .staleExclusion: []
+        default: [sources[1 - keep]]
+        }
+        let instance = InstanceConfig(name: "Frame", excludedPhotoIdentifiers: exclusions)
+        let state = InMemorySyncStateStore()
+        if scenario == .retry {
+            state.recordItemID(77, sources: [sources[keep]], for: instance.storageKey)
+        }
+        let transport = MockTransport { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/v1/user/devices"):
+                return (Data("{}".utf8), 200)
+            case ("GET", "/v1/galleries/10/items"):
+                let json = scenario == .retry ? #"{"data":[{"id":50},{"id":77}]}"# : #"{"data":[{"id":50}]}"#
+                return (Data(json.utf8), 200)
+            case ("POST", "/v1/items"):
+                return (Data(#"{"data":{"id":77}}"#.utf8), scenario == .uploadFailure ? 400 : 201)
+            case ("POST", "/v1/galleries/10/items/77"):
+                return (Data("{}".utf8), scenario == .attachFailure ? 400 : 200)
+            case ("DELETE", "/v1/galleries/10/items/50"):
+                return (Data("{}".utf8), 200)
+            default:
+                Issue.record("Unexpected request: \(request)")
+                return (Data(), 400)
+            }
+        }
+        let client = MeuralClient(instanceName: "frame", credentialStore: store, transport: transport, sleepHandler: { _ in })
+        let shouldFail = [.staleExclusion, .missingOriginal, .uploadFailure, .attachFailure].contains(scenario)
+        do {
+            let retained = try await SyncEngine.removeExcludedItem(
+                galleryID: 10, itemID: 50, sources: sources, instance: instance,
+                detectedOrientation: .portrait, client: client, stateStore: state, exporter: SyntheticExporter()
+            ) { identifier in
+                #expect(identifier == sources[keep])
+                if scenario == .missingOriginal { throw PhotoExportError.assetNotFound(identifier) }
+                return PhotoMetadata(uuid: PhotoMetadata.sourceUUID(identifier), localIdentifier: identifier,
+                                     date: Date(), width: 400, height: 300)
+            }
+            #expect(!shouldFail)
+            #expect(retained == (scenario != .bothExcluded))
+        } catch {
+            if !shouldFail { throw error }
+        }
+        let changes = transport.requests.filter { $0.httpMethod != "GET" }.compactMap { $0.url?.path }
+        let detach = "/v1/galleries/10/items/50"
+        let upload = "/v1/items"
+        let attach = "/v1/galleries/10/items/77"
+        switch scenario {
+        case .staleExclusion, .missingOriginal: #expect(changes.isEmpty)
+        case .uploadFailure: #expect(changes == [upload])
+        case .attachFailure: #expect(changes == [upload, attach])
+        case .bothExcluded, .retry: #expect(changes == [detach])
+        case .excludeFirst, .excludeSecond:
+            #expect(changes == [upload, attach, detach])
+            #expect(state.sourceIdentifiers(for: 77, instanceKey: instance.storageKey) == [sources[keep]])
+        }
+    }
+
+    @Test("Excluding a gallery item only detaches it and surfaces removal failures", arguments: [200, 404, 400])
+    func detachExcludedItem(status: Int) async throws {
+        let store = InMemoryCredentialStore()
+        try store.setCredentials(MeuralCredentials(email: "u@example.com", password: "pw"), for: "frame")
+        try store.setCachedToken("tok", for: "frame")
+        let transport = MockTransport { request in
+            if request.url?.path == "/v1/user/devices" { return (Data("{}".utf8), 200) }
+            return (Data("{}".utf8), status)
+        }
+        let client = MeuralClient(instanceName: "frame", credentialStore: store, transport: transport, sleepHandler: { _ in })
+
+        if status == 400 {
+            await #expect(throws: MeuralAPIError.self) {
+                try await client.detachItem(galleryID: 10, itemID: 500)
+            }
+        } else {
+            try await client.detachItem(galleryID: 10, itemID: 500)
+        }
+        #expect(transport.requests.map(\.httpMethod) == ["GET", "DELETE"])
+        #expect(transport.requests.last?.url?.path == "/v1/galleries/10/items/500")
     }
 
     @Test("Manual gallery and item browsing & deletion protect shared items and guard empty itemIds")
@@ -482,11 +636,13 @@ struct CoreIntegrationTests {
         #expect(switched == [1, 2])
     }
 
-    @Test("SyncEngine aborts before destructive cleanup when zero photos match or upload")
-    func syncEngineZeroUploadGuard() async throws {
-        struct EmptyPhotoLibrary: PhotoLibraryProviding {
+    @Test("SyncEngine leaves galleries untouched when no photos match or all are excluded",
+          arguments: [nil, PhotoSelectionMode.people, .album])
+    func syncEngineZeroUploadGuard(mode: PhotoSelectionMode?) async throws {
+        struct TestPhotoLibrary: PhotoLibraryProviding {
+            let photos: [PhotoMetadata]
             func fetchAllPersonNames() async throws -> [String] { [] }
-            func queryPhotos(options: PhotosQueryOptions) async throws -> [PhotoMetadata] { [] }
+            func queryPhotos(options: PhotosQueryOptions) async throws -> [PhotoMetadata] { photos }
         }
         struct UnusedExporter: PhotoExporting {
             func exportPhoto(_ photo: PhotoMetadata, toDirectory directory: URL) async throws -> URL {
@@ -495,7 +651,19 @@ struct CoreIntegrationTests {
         }
 
         let store = InMemoryCredentialStore()
-        let instance = InstanceConfig(name: "Frame", enabled: true, sendToDevices: true)
+        let photo = PhotoMetadata(
+            uuid: "skip", localIdentifier: "skip/L0/002",
+            date: Calendar.current.date(byAdding: .year, value: -1, to: Date())!,
+            width: 400, height: 600
+        )
+        let config = InstanceConfig(
+            name: "Frame", photoSelectionMode: mode ?? .people,
+            sourceAlbumIdentifier: mode == .album ? "album" : nil,
+            excludedPhotoIdentifiers: mode == nil ? [] : [mode == .album ? "SKIP/L0/001" : photo.localIdentifier],
+            onThisDayPercent: 100
+        )
+        let instance = try JSONDecoder().decode(InstanceConfig.self, from: JSONEncoder().encode(config))
+        #expect(instance.excludedPhotoIdentifiers == config.excludedPhotoIdentifiers)
         try store.setCredentials(MeuralCredentials(email: "u@example.com", password: "pw"), for: instance.storageKey)
 
         let transport = MockTransport { _ in
@@ -508,7 +676,7 @@ struct CoreIntegrationTests {
             try await engine.runSync(
                 config: AppConfig(instances: [instance]),
                 credentialStore: store,
-                photoLibrary: EmptyPhotoLibrary(),
+                photoLibrary: TestPhotoLibrary(photos: mode == nil ? [] : [photo]),
                 exporter: UnusedExporter(),
                 stateStore: InMemorySyncStateStore(),
                 clientFactory: { key, credStore, logHandler in
@@ -532,6 +700,7 @@ struct CoreIntegrationTests {
         }
         """.utf8)
         let decoded = try JSONDecoder().decode(InstanceConfig.self, from: json)
+        #expect(decoded.excludedPhotoIdentifiers.isEmpty)
         #expect(decoded.photoCount == 1)
         #expect(decoded.onThisDayWindowDays == 0)
         #expect(decoded.maxConsecutiveUploadFailures == 1)

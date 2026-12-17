@@ -73,6 +73,20 @@ You can also open `Package.swift` directly in Xcode.
 3. Open **Settings → Instances** and add an instance (or click **Import config.json…**), enter your Meural email/password (stored in macOS Keychain), and click **Test Connection**.
 4. Optionally enable **Launch at Login** and **Scheduled Sync** in **Settings → General**.
 
+### Exclude photos
+
+In **Settings → Instances**, select an instance and open **Photos → Excluded Photos**. Click **Choose Photos to Exclude…** to see all photos matching the current People or Album filters and minimum curation score, oldest first. **Sort** also offers newest first, high or low curation score, favorites first, most named people, and lowest resolution. Sorting affects only the picker and preview order. This list is shown before random sampling and On This Day selection. Click a thumbnail for an uncropped preview, then use the arrow keys to compare photos. Click **Exclude Photo** in the preview or use the circle on a thumbnail. Click **Done** in the picker to save.
+
+Combine search terms such as `Alice Friday morning`, `2025-06-12 14:30`, or `June landscape`. Text search includes available People names and aliases, cached place names, and capture times in the Mac’s time zone. **Album** searches album names. **Filters** narrows results to favorites or a date and time range. **Place** searches Apple Maps for towns, landmarks and addresses as you type. Choose a radius and select a suggestion. MeuralSync compares the location to photo coordinates locally. Photos without GPS data are omitted while this filter is active. Click **Show Excluded** in Photos settings to open the **Excluded** tab directly and allow photos again, even after your filters change.
+
+In **Galleries**, right-click a photo or open its preview and choose **Exclude & Remove from Album**. This removes the item from the current Meural album and skips the original in future syncs for this instance. Other albums and Apple Photos originals stay intact.
+
+For a pair, choose **Exclude Top/Left Photo from Album** or **Exclude Bottom/Right Photo from Album**. MeuralSync adds the other photo as a standalone image before removing the pair. Its position in the album may change. If both photos are excluded, the whole pair is removed. For older uploads without a recognizable filename, use the preview to choose the original to exclude and the photo to keep.
+
+If removal fails, the exclusion stays saved. Retry with **Remove from Album** or **Apply Exclusions to Pair**. Albums outside your Meural account only support future exclusions. Changing exclusions in Settings leaves existing albums unchanged, and allowing a photo again makes it eligible for future syncs without restoring it to an album.
+
+Exclusions use local Apple Photos identifiers. If every match is excluded, the sync stops before changing the gallery.
+
 ### Optional `config.json` Aliases
 
 You can customize person and location display names per instance in `~/Library/Application Support/MeuralSync/config.json`:

@@ -44,7 +44,8 @@ public protocol SyncStateStoring: Sendable {
     func removeGalleryID(_ id: Int, for instanceKey: String)
 
     func trackedItemIDs(for instanceKey: String) -> Set<Int>
-    func recordItemID(_ id: Int, for instanceKey: String)
+    func recordItemID(_ id: Int, sources: [String], for instanceKey: String)
+    func sourceIdentifiers(for itemID: Int, instanceKey: String) -> [String]
     func removeItemIDs(_ ids: Set<Int>, for instanceKey: String)
 
     func pendingDevicePush(for instanceKey: String) -> PendingDevicePush?
@@ -66,6 +67,7 @@ public extension SyncStateStoring {
 
 private struct PersistedSyncState: Codable {
     var galleryIDsByInstance: [String: [Int]] = [:]
+    var sourcesByInstance: [String: [Int: [String]]] = [:]
     var itemIDsByInstance: [String: [Int]] = [:]
     var pendingDevicePushByInstance: [String: PendingDevicePush] = [:]
     var syncRecordByInstance: [String: InstanceSyncRecord] = [:]
@@ -75,6 +77,7 @@ private struct PersistedSyncState: Codable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.galleryIDsByInstance = try container.decodeIfPresent([String: [Int]].self, forKey: .galleryIDsByInstance) ?? [:]
+        self.sourcesByInstance = try container.decodeIfPresent([String: [Int: [String]]].self, forKey: .sourcesByInstance) ?? [:]
         self.itemIDsByInstance = try container.decodeIfPresent([String: [Int]].self, forKey: .itemIDsByInstance) ?? [:]
         self.pendingDevicePushByInstance = try container.decodeIfPresent([String: PendingDevicePush].self, forKey: .pendingDevicePushByInstance) ?? [:]
         self.syncRecordByInstance = try container.decodeIfPresent([String: InstanceSyncRecord].self, forKey: .syncRecordByInstance) ?? [:]
@@ -136,10 +139,15 @@ public final class FileSyncStateStore: SyncStateStoring, @unchecked Sendable {
         }
     }
 
-    public func recordItemID(_ id: Int, for instanceKey: String) {
+    public func sourceIdentifiers(for itemID: Int, instanceKey: String) -> [String] {
+        lock.withLock { state.sourcesByInstance[instanceKey]?[itemID] ?? [] }
+    }
+
+    public func recordItemID(_ id: Int, sources: [String] = [], for instanceKey: String) {
         lock.withLock {
             var set = Set(state.itemIDsByInstance[instanceKey] ?? [])
-            if set.insert(id).inserted {
+            if set.insert(id).inserted || !sources.isEmpty {
+                if !sources.isEmpty { state.sourcesByInstance[instanceKey, default: [:]][id] = sources }
                 state.itemIDsByInstance[instanceKey] = set.sorted()
                 persistLocked()
             }
@@ -152,6 +160,7 @@ public final class FileSyncStateStore: SyncStateStoring, @unchecked Sendable {
             var set = Set(state.itemIDsByInstance[instanceKey] ?? [])
             let before = set.count
             set.subtract(ids)
+            for id in ids { state.sourcesByInstance[instanceKey]?[id] = nil }
             if set.count != before {
                 state.itemIDsByInstance[instanceKey] = set.sorted()
                 persistLocked()
@@ -192,6 +201,7 @@ public final class FileSyncStateStore: SyncStateStoring, @unchecked Sendable {
     public func clearInstanceState(for instanceKey: String) {
         lock.withLock {
             let removedG = state.galleryIDsByInstance.removeValue(forKey: instanceKey) != nil
+            state.sourcesByInstance[instanceKey] = nil
             let removedI = state.itemIDsByInstance.removeValue(forKey: instanceKey) != nil
             let removedP = state.pendingDevicePushByInstance.removeValue(forKey: instanceKey) != nil
             let removedR = state.syncRecordByInstance.removeValue(forKey: instanceKey) != nil
@@ -220,6 +230,7 @@ public final class FileSyncStateStore: SyncStateStoring, @unchecked Sendable {
 public final class InMemorySyncStateStore: SyncStateStoring, @unchecked Sendable {
     private let lock = NSLock()
     private var galleryIDs: [String: Set<Int>] = [:]
+    private var sourcesByInstance: [String: [Int: [String]]] = [:]
     private var itemIDs: [String: Set<Int>] = [:]
     private var pendingPushes: [String: PendingDevicePush] = [:]
     private var syncRecords: [String: InstanceSyncRecord] = [:]
@@ -242,12 +253,22 @@ public final class InMemorySyncStateStore: SyncStateStoring, @unchecked Sendable
         lock.withLock { itemIDs[instanceKey] ?? [] }
     }
 
-    public func recordItemID(_ id: Int, for instanceKey: String) {
-        lock.withLock { _ = itemIDs[instanceKey, default: []].insert(id) }
+    public func sourceIdentifiers(for itemID: Int, instanceKey: String) -> [String] {
+        lock.withLock { sourcesByInstance[instanceKey]?[itemID] ?? [] }
+    }
+
+    public func recordItemID(_ id: Int, sources: [String] = [], for instanceKey: String) {
+        lock.withLock {
+            itemIDs[instanceKey, default: []].insert(id)
+            if !sources.isEmpty { sourcesByInstance[instanceKey, default: [:]][id] = sources }
+        }
     }
 
     public func removeItemIDs(_ ids: Set<Int>, for instanceKey: String) {
-        lock.withLock { itemIDs[instanceKey, default: []].subtract(ids) }
+        lock.withLock {
+            itemIDs[instanceKey, default: []].subtract(ids)
+            for id in ids { sourcesByInstance[instanceKey]?[id] = nil }
+        }
     }
 
     public func pendingDevicePush(for instanceKey: String) -> PendingDevicePush? {
@@ -269,6 +290,7 @@ public final class InMemorySyncStateStore: SyncStateStoring, @unchecked Sendable
     public func clearInstanceState(for instanceKey: String) {
         lock.withLock {
             galleryIDs.removeValue(forKey: instanceKey)
+            sourcesByInstance[instanceKey] = nil
             itemIDs.removeValue(forKey: instanceKey)
             pendingPushes.removeValue(forKey: instanceKey)
             syncRecords.removeValue(forKey: instanceKey)

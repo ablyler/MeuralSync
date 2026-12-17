@@ -1,6 +1,7 @@
 import AppKit
 import MeuralSyncCore
 import SwiftUI
+import PhotosUI
 
 private struct GalleriesLoadKey: Equatable {
     let instanceID: UUID?
@@ -20,14 +21,7 @@ private struct PendingGalleryDelete: Identifiable {
     var id: String { "\(instance.id.uuidString)-\(gallery.id)" }
 }
 
-private struct PendingItemDelete: Identifiable {
-    let instance: InstanceConfig
-    let galleryID: Int
-    let item: MeuralItem
-    var id: String { "\(instance.id.uuidString)-\(galleryID)-\(item.id)" }
-}
-
-private struct LightboxTarget: Identifiable {
+private struct GalleryPhoto: Identifiable {
     let instance: InstanceConfig
     let galleryID: Int
     let item: MeuralItem
@@ -61,11 +55,11 @@ struct GalleriesView: View {
     @State private var statusMessage: String?
 
     @State private var galleryPendingDelete: PendingGalleryDelete?
-    @State private var itemPendingDelete: PendingItemDelete?
+    @State private var itemPendingDelete: GalleryPhoto?
     @State private var showingOrphanCleanupConfirmation = false
     @State private var unassignedSummary: UnassignedItemsSummary?
     @State private var isLoadingUnassignedSummary = false
-    @State private var previewTarget: LightboxTarget?
+    @State private var previewTarget: GalleryPhoto?
 
     private let gridColumns = [
         GridItem(.adaptive(minimum: 150, maximum: 200), spacing: 14),
@@ -285,10 +279,11 @@ struct GalleriesView: View {
         .sheet(item: $previewTarget) { target in
             PhotoLightboxView(
                 item: target.item,
-                mutationsDisabled: mutationsDisabled
+                exclusions: exclusionActions(for: target, showPicker: true),
+                mutationsDisabled: mutationsDisabled || !accountGalleryIDs.contains(target.galleryID)
             ) {
                 previewTarget = nil
-                Task { await deleteItem(PendingItemDelete(instance: target.instance, galleryID: target.galleryID, item: target.item)) }
+                Task { await deleteItem(target) }
             }
         }
     }
@@ -585,15 +580,17 @@ struct GalleriesView: View {
                     LazyVGrid(columns: gridColumns, spacing: 14) {
                         let canDeleteItems = accountGalleryIDs.contains(galleryID)
                         ForEach(items) { item in
+                            let target = GalleryPhoto(instance: instance, galleryID: galleryID, item: item)
                             PhotoGridCard(
                                 item: item,
+                                exclusions: exclusionActions(for: target),
                                 aspectRatio: detectedOrientation == .landscape ? (16.0 / 9.0) : (9.0 / 16.0),
                                 mutationsDisabled: mutationsDisabled || !canDeleteItems,
                                 onPreview: {
-                                    previewTarget = LightboxTarget(instance: instance, galleryID: galleryID, item: item)
+                                    previewTarget = target
                                 },
                                 onDelete: {
-                                    itemPendingDelete = PendingItemDelete(instance: instance, galleryID: galleryID, item: item)
+                                    itemPendingDelete = target
                                 }
                             )
                         }
@@ -918,25 +915,61 @@ struct GalleriesView: View {
         }
     }
 
-    private func deleteItem(_ pending: PendingItemDelete) async {
-        guard !mutationsDisabled else { return }
+    private func exclusionActions(for target: GalleryPhoto, showPicker: Bool = false) -> PhotoExclusionActions {
+        let canRemove = accountGalleryIDs.contains(target.galleryID)
+        return PhotoExclusionActions(
+            appState: appState, instanceID: target.instance.id, item: target.item,
+            showPicker: showPicker, canRemove: canRemove, busy: mutationsDisabled
+        ) { identifier, exclude, sources in
+            guard !mutationsDisabled else { return }
+            guard appState.setPhotoExcluded(exclude, identifier: identifier, instanceID: target.instance.id) else {
+                previewTarget = nil
+                errorMessage = "Couldn’t save photo exclusions. The album is unchanged."
+                return
+            }
+            if exclude && canRemove {
+                previewTarget = nil
+                Task { await deleteItem(target, exclusionSources: sources) }
+            }
+        }
+    }
+
+    private func deleteItem(_ pending: GalleryPhoto, exclusionSources: [String]? = nil) async {
+        guard !mutationsDisabled, selectedInstance?.id == pending.instance.id,
+              accountGalleryIDs.contains(pending.galleryID) else {
+            if exclusionSources != nil { errorMessage = "Exclusion saved. The album couldn’t be updated. Please retry." }
+            return
+        }
+        statusMessage = nil
         appState.isMutatingGalleries = true
         errorMessage = nil
         defer { appState.isMutatingGalleries = false }
 
         do {
             let client = appState.makeMeuralClient(for: pending.instance)
-            let result = try await client.removeItemFromGalleryAndDeleteIfOrphan(
-                galleryID: pending.galleryID,
-                itemID: pending.item.id
-            )
-            if result.deletedAccountItem {
-                appState.recordManualItemDeletion(pending.item.id, for: pending.instance)
-                appState.appendLog("Manually deleted photo \(pending.item.id) from gallery \(pending.galleryID).")
+            if let exclusionSources {
+                guard let instance = appState.config.instances.first(where: { $0.id == pending.instance.id }) else { return }
+                let keptPhoto = try await appState.removeExcludedItem(
+                    galleryID: pending.galleryID, itemID: pending.item.id, sources: exclusionSources,
+                    instance: instance, detectedOrientation: detectedOrientation, client: client
+                )
+                statusMessage = keptPhoto
+                    ? "Excluded the selected photo and kept the other photo in this album."
+                    : "Removed from this album and excluded from future syncs."
+                galleriesRefreshToken += 1
             } else {
-                appState.appendLog("Detached photo \(pending.item.id) from gallery \(pending.galleryID) (kept on account).")
-                if result.skippedOrphanCheck {
-                    errorMessage = "Photo removed from album, but account-level orphan deletion was skipped."
+                let result = try await client.removeItemFromGalleryAndDeleteIfOrphan(
+                    galleryID: pending.galleryID,
+                    itemID: pending.item.id
+                )
+                if result.deletedAccountItem {
+                    appState.recordManualItemDeletion(pending.item.id, for: pending.instance)
+                    appState.appendLog("Manually deleted photo \(pending.item.id) from gallery \(pending.galleryID).")
+                } else {
+                    appState.appendLog("Detached photo \(pending.item.id) from gallery \(pending.galleryID) (kept on account).")
+                    if result.skippedOrphanCheck {
+                        errorMessage = "Photo removed from album, but account-level orphan deletion was skipped."
+                    }
                 }
             }
             if selectedInstance?.id == pending.instance.id {
@@ -948,19 +981,90 @@ struct GalleriesView: View {
                     galleries[idx] = MeuralGallery(
                         id: galleries[idx].id,
                         name: galleries[idx].name,
-                        itemIds: updatedIDs
+                        itemIds: updatedIDs,
+                        hasExplicitItemIds: galleries[idx].hasExplicitItemIds,
+                        isActiveOnDevice: galleries[idx].isActiveOnDevice
                     )
                 }
             }
         } catch {
-            errorMessage = "Failed to delete photo: \(error.localizedDescription)"
+            errorMessage = exclusionSources != nil
+                ? "Exclusion saved, but the album update failed. Retry from the photo menu. \(error.localizedDescription)"
+                : "Failed to delete photo: \(error.localizedDescription)"
             itemsRefreshToken += 1
+        }
+    }
+}
+
+private struct PhotoExclusionActions: View {
+    let appState: AppState
+    let instanceID: UUID
+    let item: MeuralItem
+    let showPicker: Bool
+    let canRemove: Bool
+    let busy: Bool
+    let onChange: (String, Bool, [String]) -> Void
+    @State private var original: PhotosPickerItem?
+    @State private var keep: PhotosPickerItem?
+
+    var body: some View {
+        if let instance = appState.config.instances.first(where: { $0.id == instanceID }) {
+            let sources = appState.photoSources(for: item, instance: instance)
+            Group {
+                if sources.isEmpty && showPicker {
+                    PhotosPicker("Choose Original in Photos…", selection: $original, matching: .images, photoLibrary: .shared())
+                    if let identifier = original?.itemIdentifier {
+                        if canRemove {
+                            PhotosPicker("Paired image? Choose Photo to Keep…", selection: $keep, matching: .images, photoLibrary: .shared())
+                            if let other = keep?.itemIdentifier {
+                                Button("Exclude Original & Keep Other Photo") {
+                                    onChange(identifier, true, [identifier, other])
+                                }
+                                .disabled(PhotoMetadata.sourceUUID(identifier) == PhotoMetadata.sourceUUID(other)
+                                    || instance.excludedPhotoIdentifiers.contains { PhotoMetadata.sourceUUID($0) == PhotoMetadata.sourceUUID(other) })
+                            } else if keep == nil {
+                                Button("Exclude Original & Remove Entire Item") { onChange(identifier, true, [identifier]) }
+                            }
+                            if keep != nil { Button("Clear Photo to Keep") { keep = nil } }
+                        } else {
+                            Button("Exclude Original from Future Syncs") { onChange(identifier, true, [identifier]) }
+                        }
+                    } else if original != nil {
+                        Text("Photos couldn’t identify this original. Choose another photo.")
+                    }
+                }
+                ForEach(sources.indices, id: \.self) { index in
+                    let source = sources[index]
+                    let excluded = instance.excludedPhotoIdentifiers.contains {
+                        PhotoMetadata.sourceUUID($0) == PhotoMetadata.sourceUUID(source)
+                    }
+                    let photo = sources.count == 1 ? "Photo" : (index == 0 ? "Top/Left Photo" : "Bottom/Right Photo")
+                    if excluded {
+                        Button("Allow \(photo) Again") { onChange(source, false, sources) }
+                    } else if canRemove {
+                        Button(sources.count == 1 ? "Exclude & Remove from Album" : "Exclude \(photo) from Album") {
+                            onChange(source, true, sources)
+                        }
+                    } else {
+                        Button("Exclude \(photo) from Future Syncs") { onChange(source, true, sources) }
+                    }
+                }
+                if canRemove, let excluded = sources.first(where: { source in
+                    instance.excludedPhotoIdentifiers.contains { PhotoMetadata.sourceUUID($0) == PhotoMetadata.sourceUUID(source) }
+                }) {
+                    Button(sources.count == 1 ? "Remove from Album" : "Apply Exclusions to Pair") {
+                        onChange(excluded, true, sources)
+                    }
+                }
+            }
+            .disabled(busy)
         }
     }
 }
 
 private struct PhotoGridCard: View {
     let item: MeuralItem
+    let exclusions: PhotoExclusionActions
     let aspectRatio: CGFloat
     let mutationsDisabled: Bool
     let onPreview: () -> Void
@@ -1024,6 +1128,7 @@ private struct PhotoGridCard: View {
         .onHover { isHovering = $0 }
         .contextMenu {
             Button("Inspect Photo", action: onPreview)
+            exclusions
             Divider()
             Button("Delete Photo…", role: .destructive, action: onDelete)
                 .disabled(mutationsDisabled)
@@ -1033,6 +1138,7 @@ private struct PhotoGridCard: View {
 
 private struct PhotoLightboxView: View {
     let item: MeuralItem
+    let exclusions: PhotoExclusionActions
     let mutationsDisabled: Bool
     let onConfirmDelete: () -> Void
 
@@ -1079,6 +1185,7 @@ private struct PhotoLightboxView: View {
                 }
             }
             .frame(minWidth: 420, minHeight: 540)
+            exclusions
         }
         .padding(16)
         .confirmationDialog(
