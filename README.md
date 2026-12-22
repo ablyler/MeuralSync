@@ -73,6 +73,15 @@ You can also open `Package.swift` directly in Xcode.
 3. Open **Settings → Instances** and add an instance (or click **Import config.json…**), enter your Meural email/password (stored in macOS Keychain), and click **Test Connection**.
 4. Optionally enable **Launch at Login** and **Scheduled Sync** in **Settings → General**.
 
+### One best shot per moment
+
+**Settings → Instances → Photos → Similar Photos → One Best Shot per Moment** is on by default. When similar-looking photos were taken within two minutes of each other, MeuralSync syncs only one. Favorites win. Otherwise it compares face quality (lighting, sharpness, and how many faces are visible) and overall image quality.
+
+- Comparison runs on your Mac with Apple's Vision framework and never downloads extra photos from iCloud. Photos without a local preview are treated as their own moment.
+- Photos of different named people in the same spot stay separate.
+- If you exclude the chosen photo, the next best shot of that moment can appear in a later sync.
+- If there aren't enough different moments to reach the photo count, the gallery has fewer photos. Turn the setting off to allow every match, with repeats when needed.
+
 ### Exclude photos
 
 In **Settings → Instances**, select an instance and open **Photos → Excluded Photos**. Click **Choose Photos to Exclude…** to see all photos matching the current People or Album filters and minimum curation score, oldest first. **Sort** also offers newest first, high or low curation score, favorites first, most named people, and lowest resolution. Sorting affects only the picker and preview order. This list is shown before random sampling and On This Day selection. Click a thumbnail for an uncropped preview, then use the arrow keys to compare photos. Click **Exclude Photo** in the preview or use the circle on a thumbnail. Click **Done** in the picker to save.

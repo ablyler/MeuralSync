@@ -727,6 +727,13 @@ private struct InstanceEditorView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Similar Photos") {
+                Toggle("One Best Shot per Moment", isOn: $instance.bestShotPerMoment)
+                Text("When several similar photos were taken moments apart, sync only the best one. Favorites come first, then clear faces and image quality. If there aren’t enough different moments, the gallery has fewer photos.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Captions & Fine-Tuning") {
                 Picker("Caption Date Format", selection: $instance.captionDateFormat) {
                     ForEach(CaptionDateFormat.allCases) { fmt in

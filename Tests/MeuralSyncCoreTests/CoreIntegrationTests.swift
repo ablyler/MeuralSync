@@ -340,6 +340,62 @@ struct CoreIntegrationTests {
         #expect(stateStore.trackedItemIDs(for: instance.storageKey) == Set([103, 200, 201, 202]))
     }
 
+    @Test("runSync exports only the best shot of a moment, or every photo when the setting is off", arguments: [true, false])
+    func syncUsesBestShotSetting(enabled: Bool) async throws {
+        struct Library: PhotoLibraryProviding {
+            let photos: [PhotoMetadata]
+            func fetchAllPersonNames() async throws -> [String] { [] }
+            func queryPhotos(options: PhotosQueryOptions) async throws -> [PhotoMetadata] { photos }
+        }
+        struct AllSimilar: ShotAnalyzing {
+            func areSimilar(_ first: PhotoMetadata, _ second: PhotoMetadata) async -> Bool { true }
+            func quality(of photo: PhotoMetadata) async -> ShotQuality { ShotQuality() }
+        }
+
+        let store = InMemoryCredentialStore()
+        let instance = InstanceConfig(
+            name: "Frame", sendToDevices: false, frameOrientation: .portrait, photoCount: 2,
+            bestShotPerMoment: enabled, onThisDayPercent: 0, uploadIntervalSeconds: 0
+        )
+        try store.setCredentials(MeuralCredentials(email: "u@example.com", password: "pw"), for: instance.storageKey)
+        var nextItemID = 200
+        let transport = MockTransport { request in
+            let url = request.url?.absoluteString ?? ""
+            if url.contains("cognito-idp") {
+                return (Data(#"{"AuthenticationResult":{"AccessToken":"tok"}}"#.utf8), 200)
+            }
+            if request.httpMethod == "POST" && url.hasSuffix("/v1/galleries") {
+                return (Data(#"{"data":{"id":20,"name":"New","itemIds":[]}}"#.utf8), 201)
+            }
+            if request.httpMethod == "POST" && url.hasSuffix("/v1/items") {
+                nextItemID += 1
+                return (Data(#"{"data":{"id":\#(nextItemID)}}"#.utf8), 201)
+            }
+            return (Data(#"{"data":[]}"#.utf8), 200)
+        }
+
+        let now = Date()
+        let photos = [
+            PhotoMetadata(uuid: "good", date: now, width: 300, height: 400, curationScore: 0.9),
+            PhotoMetadata(uuid: "ok", date: now, width: 300, height: 400, curationScore: 0.6),
+        ]
+        let stateStore = InMemorySyncStateStore()
+        try await SyncEngine().runSync(
+            instance: instance,
+            credentialStore: store,
+            photoLibrary: Library(photos: photos),
+            exporter: SyntheticExporter(),
+            shotAnalyzer: AllSimilar(),
+            stateStore: stateStore,
+            clientFactory: { key, credStore, logHandler in
+                MeuralClient(instanceName: key, credentialStore: credStore, transport: transport, sleepHandler: { _ in }, logHandler: logHandler)
+            }
+        )
+        let uploaded = stateStore.trackedItemIDs(for: instance.storageKey)
+            .flatMap { stateStore.sourceIdentifiers(for: $0, instanceKey: instance.storageKey) }
+        #expect(Set(uploaded.map(PhotoMetadata.sourceUUID)) == (enabled ? ["GOOD"] : ["GOOD", "OK"]))
+    }
+
     @Test("Exclusion picker and sync use the same unsampled People and Album criteria")
     func exclusionPickerCriteria() throws {
         var instance = InstanceConfig(

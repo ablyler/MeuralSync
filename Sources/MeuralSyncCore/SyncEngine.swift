@@ -174,6 +174,7 @@ public actor SyncEngine {
         credentialStore: any CredentialStoring = KeychainCredentialStore(),
         photoLibrary: any PhotoLibraryProviding = PhotoKitLibrary(),
         exporter: any PhotoExporting = PhotoKitExporter(),
+        shotAnalyzer: any ShotAnalyzing = VisionShotAnalyzer(),
         stateStore: any SyncStateStoring = FileSyncStateStore(),
         clientFactory: ClientFactory? = nil,
         onProgress: @escaping @Sendable (SyncProgress) -> Void = { _ in },
@@ -217,6 +218,7 @@ public actor SyncEngine {
             credentialStore: credentialStore,
             photoLibrary: photoLibrary,
             exporter: exporter,
+            shotAnalyzer: shotAnalyzer,
             stateStore: stateStore,
             clientFactory: makeClient,
             onProgress: onProgress,
@@ -229,6 +231,7 @@ public actor SyncEngine {
         credentialStore: any CredentialStoring = KeychainCredentialStore(),
         photoLibrary: any PhotoLibraryProviding = PhotoKitLibrary(),
         exporter: any PhotoExporting = PhotoKitExporter(),
+        shotAnalyzer: any ShotAnalyzing = VisionShotAnalyzer(),
         stateStore: any SyncStateStoring = FileSyncStateStore(),
         clientFactory: ClientFactory? = nil,
         onProgress: @escaping @Sendable (SyncProgress) -> Void = { _ in },
@@ -255,6 +258,7 @@ public actor SyncEngine {
                     credentialStore: credentialStore,
                     photoLibrary: photoLibrary,
                     exporter: exporter,
+                    shotAnalyzer: shotAnalyzer,
                     stateStore: stateStore,
                     clientFactory: clientFactory,
                     onProgress: onProgress,
@@ -300,6 +304,7 @@ public actor SyncEngine {
         credentialStore: any CredentialStoring,
         photoLibrary: any PhotoLibraryProviding,
         exporter: any PhotoExporting,
+        shotAnalyzer: any ShotAnalyzing,
         stateStore: any SyncStateStoring,
         clientFactory: ClientFactory,
         onProgress: @escaping @Sendable (SyncProgress) -> Void,
@@ -331,12 +336,27 @@ public actor SyncEngine {
             otdPhotos = []
         }
 
-        let rawSelected = Self.selectPhotos(
-            from: allMatching,
-            onThisDayPhotos: otdPhotos,
-            photoCount: instance.photoCount,
-            onThisDayCount: otdCount
-        )
+        let rawSelected: [PhotoMetadata]
+        if instance.bestShotPerMoment {
+            onProgress(SyncProgress(instanceName: instance.name, phase: "Choosing the best shots..."))
+            let selection = try await BestShotSelector(analyzer: shotAnalyzer).select(
+                from: allMatching,
+                onThisDayPhotos: otdPhotos,
+                photoCount: instance.photoCount,
+                onThisDayCount: otdCount
+            )
+            rawSelected = selection.photos
+            if selection.skippedCount > 0 {
+                log("Skipped \(selection.skippedCount) similar photos in favor of the best shot of each moment")
+            }
+        } else {
+            rawSelected = Self.selectPhotos(
+                from: allMatching,
+                onThisDayPhotos: otdPhotos,
+                photoCount: instance.photoCount,
+                onThisDayCount: otdCount
+            )
+        }
         guard !rawSelected.isEmpty else {
             log("No matching photos found; aborting before modifying Meural galleries.")
             throw SyncError.noPhotosUploaded(instance.name)

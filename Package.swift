@@ -33,6 +33,7 @@ let package = Package(
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("CoreText"),
                 .linkedFramework("ImageIO"),
+                .linkedFramework("Vision"),
                 .linkedFramework("AppKit"),
             ]
         ),

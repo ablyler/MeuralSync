@@ -2,6 +2,11 @@
 
 All notable changes to **MeuralSync** are documented in this file.
 
+## Unreleased
+
+- Added **One Best Shot per Moment** (**Settings → Instances → Photos → Similar Photos**). When several similar photos were taken moments apart, MeuralSync syncs only the best one, preferring favorites, then clear faces and image quality. Photos are compared on your Mac with Apple's Vision framework.
+- This setting is on by default. While it’s on, a gallery has fewer photos instead of repeats when there aren’t enough different moments to reach **Photo Count**. Turn it off to restore the previous behavior.
+
 ## v1.0.35
 
 - Rebuilt MeuralSync with Xcode 27. This release includes the same photo exclusion, search, and gallery features as v1.0.34 and still supports macOS 14 or later.

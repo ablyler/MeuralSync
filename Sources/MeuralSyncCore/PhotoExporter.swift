@@ -125,3 +125,31 @@ public struct PhotoKitExporter: PhotoExporting {
         return outputURL
     }
 }
+
+extension PhotoKitExporter {
+    /// Loads a preview without downloading from iCloud, falling back to whatever smaller copy is on this Mac.
+    public static func localThumbnail(for photo: PhotoMetadata) async -> CGImage? {
+        let status = authorizationStatus()
+        guard status == .authorized || status == .limited,
+              let asset = PHAsset.fetchAssets(withLocalIdentifiers: [photo.localIdentifier], options: nil).firstObject
+        else { return nil }
+
+        // Both modes call back exactly once, unlike opportunistic delivery.
+        for mode in [PHImageRequestOptionsDeliveryMode.highQualityFormat, .fastFormat] {
+            let options = PHImageRequestOptions()
+            options.version = .current
+            options.deliveryMode = mode
+            options.isNetworkAccessAllowed = false
+            let image: CGImage? = await withCheckedContinuation { continuation in
+                PHImageManager.default().requestImage(
+                    for: asset, targetSize: CGSize(width: 1024, height: 1024),
+                    contentMode: .aspectFit, options: options
+                ) { @Sendable result, _ in
+                    continuation.resume(returning: result?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+                }
+            }
+            if let image { return image }
+        }
+        return nil
+    }
+}

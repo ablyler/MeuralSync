@@ -479,6 +479,8 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
     public var excludedPhotoIdentifiers: [String]
     public var photoCount: Int
     public var photoScoreCurationMin: Double?
+    /// Keep only the best of several similar photos taken moments apart.
+    public var bestShotPerMoment: Bool
     public var onThisDayPercent: Int?
     public var onThisDayCount: Int?
     public var onThisDayWindowDays: Int
@@ -511,6 +513,7 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
         case excludedPhotoIdentifiers = "excluded_photo_identifiers"
         case photoCount = "photo_count"
         case photoScoreCurationMin = "photo_score_curation_min"
+        case bestShotPerMoment = "best_shot_per_moment"
         case onThisDayPercent = "on_this_day_percent"
         case onThisDayCount = "on_this_day_count"
         case onThisDayWindowDays = "on_this_day_window_days"
@@ -540,6 +543,7 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
         excludedPhotoIdentifiers: [String] = [],
         photoCount: Int = 100,
         photoScoreCurationMin: Double? = 0.5,
+        bestShotPerMoment: Bool = true,
         onThisDayPercent: Int? = 20,
         onThisDayCount: Int? = nil,
         onThisDayWindowDays: Int = 3,
@@ -567,6 +571,7 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
         self.excludedPhotoIdentifiers = excludedPhotoIdentifiers
         self.photoCount = max(1, min(1000, photoCount))
         self.photoScoreCurationMin = photoScoreCurationMin.map { max(0.0, min(1.0, $0)) }
+        self.bestShotPerMoment = bestShotPerMoment
         self.onThisDayPercent = onThisDayPercent.map { max(0, min(100, $0)) }
         self.onThisDayCount = onThisDayCount.map { max(0, $0) }
         self.onThisDayWindowDays = max(0, min(30, onThisDayWindowDays))
@@ -599,6 +604,7 @@ public struct InstanceConfig: Codable, Sendable, Equatable, Identifiable {
         self.photoCount = max(1, min(1000, rawPhotoCount))
         self.photoScoreCurationMin = (try container.decodeIfPresent(Double.self, forKey: .photoScoreCurationMin))
             .map { max(0.0, min(1.0, $0)) }
+        self.bestShotPerMoment = try container.decodeIfPresent(Bool.self, forKey: .bestShotPerMoment) ?? true
         self.onThisDayPercent = (try container.decodeIfPresent(Int.self, forKey: .onThisDayPercent))
             .map { max(0, min(100, $0)) }
         self.onThisDayCount = (try container.decodeIfPresent(Int.self, forKey: .onThisDayCount))
